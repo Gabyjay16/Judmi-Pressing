@@ -1,0 +1,6 @@
+{
+  "name": "Judmi Pressing",
+  "description": "Mobile-first laundry and dry-cleaning management platform for tracking customers, garment sessions, revenue analytics, and AI business insights.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

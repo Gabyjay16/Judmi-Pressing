@@ -1,0 +1,499 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { AiAnalysisTab } from './components/AiAnalysisTab';
+import { AnalyticsTab } from './components/AnalyticsTab';
+import { BottomNav } from './components/BottomNav';
+import { CustomerDetailView } from './components/CustomerDetailView';
+import { CustomersTab } from './components/CustomersTab';
+import { ChatModal, ConfirmModal, CustomerFormModal, ShiftModal } from './components/Modals';
+import { SessionDetailsView } from './components/SessionDetailsView';
+import { StarredTab } from './components/StarredTab';
+import { TopHeader } from './components/TopHeader';
+import type {
+  AppState,
+  Customer,
+  LaundrySession,
+  NotificationItem,
+  SessionPhoto,
+  TabId,
+  UserRole,
+} from './types/pressing';
+import { applySortedPhotos, autoCloseExpiredSessions } from './utils/pressingLogic';
+import {
+  deleteServerPhotos,
+  fetchServerAppState,
+  getSeedAppState,
+  resetServerAppState,
+  saveServerAppState,
+} from './utils/storage';
+
+export default function App() {
+  const [state, setState] = useState<AppState>(() => getSeedAppState());
+  const [stateLoaded, setStateLoaded] = useState(false);
+  const hasHydratedRef = useRef(false);
+  const lastUpdatedAtRef = useRef(0);
+  const inFlightSavesRef = useRef(0);
+  const [activeTab, setActiveTab] = useState<TabId>('customers');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [customerModal, setCustomerModal] = useState<{
+    isOpen: boolean;
+    mode: 'add' | 'edit';
+    target?: Customer | null;
+  }>({ isOpen: false, mode: 'add', target: null });
+
+  const [confirmDeleteCustomer, setConfirmDeleteCustomer] = useState<Customer | null>(null);
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState<LaundrySession | null>(null);
+  const [chatCustomer, setChatCustomer] = useState<Customer | null>(null);
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetchServerAppState().then(({ state: loaded, updatedAt }) => {
+      if (!active) return;
+      lastUpdatedAtRef.current = updatedAt;
+      hasHydratedRef.current = true;
+      setState(loaded);
+      setStateLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    inFlightSavesRef.current += 1;
+    void saveServerAppState(state).then((updatedAt) => {
+      inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+      if (updatedAt > lastUpdatedAtRef.current) {
+        lastUpdatedAtRef.current = updatedAt;
+      }
+    });
+  }, [state]);
+
+  useEffect(() => {
+    const syncIfUpdated = () => {
+      if (!hasHydratedRef.current || inFlightSavesRef.current > 0) return;
+      void fetchServerAppState().then(({ state: latest, updatedAt }) => {
+        if (updatedAt > lastUpdatedAtRef.current && inFlightSavesRef.current === 0) {
+          lastUpdatedAtRef.current = updatedAt;
+          setState(latest);
+        }
+      });
+    };
+
+    window.addEventListener('focus', syncIfUpdated);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') syncIfUpdated();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('focus', syncIfUpdated);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setState((prev) => {
+        const { sessions, changedCount } = autoCloseExpiredSessions(prev.sessions);
+        if (changedCount === 0) return prev;
+        return {
+          ...prev,
+          sessions,
+        };
+      });
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const selectedCustomer = state.customers.find((c) => c.id === selectedCustomerId) ?? null;
+  const selectedSession = state.sessions.find((s) => s.id === selectedSessionId) ?? null;
+  const sessionOwner = selectedSession
+    ? state.customers.find((c) => c.id === selectedSession.customerId) ?? null
+    : null;
+
+  const starredCount = state.sessions.filter((s) => s.starred).length;
+
+  const handleSelectTab = (tab: TabId) => {
+    setActiveTab(tab);
+    setSelectedCustomerId(null);
+    setSelectedSessionId(null);
+  };
+
+  const handleToggleRole = () => {
+    setState((prev) => ({
+      ...prev,
+      role: prev.role === 'Worker' ? 'Admin' : 'Worker',
+    }));
+  };
+
+  const handleSetRole = (role: UserRole) => {
+    setState((prev) => ({ ...prev, role }));
+  };
+
+  const handleMarkAllRead = () => {
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+    }));
+  };
+
+  const handleOpenNotification = (item: NotificationItem) => {
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.id === item.id ? { ...n, read: true } : n
+      ),
+    }));
+
+    if (item.sessionId && item.customerId) {
+      const exists = state.sessions.some((s) => s.id === item.sessionId);
+      if (exists) {
+        setActiveTab('customers');
+        setSelectedCustomerId(item.customerId);
+        setSelectedSessionId(item.sessionId);
+        return;
+      }
+    }
+
+    if (item.customerId) {
+      const custExists = state.customers.some((c) => c.id === item.customerId);
+      if (custExists) {
+        setActiveTab('customers');
+        setSelectedCustomerId(item.customerId);
+        setSelectedSessionId(null);
+      }
+    }
+  };
+
+  const handleSaveCustomer = (name: string, phone: string) => {
+    if (customerModal.mode === 'add') {
+      const newCustomer: Customer = {
+        id: `cust-${Date.now()}`,
+        name,
+        phone,
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        customers: [newCustomer, ...prev.customers],
+        notifications: [
+          {
+            id: `notif-${Date.now()}`,
+            title: 'Customer added',
+            message: `${name} (${phone}) added to customer directory.`,
+            createdAt: new Date().toISOString(),
+            read: false,
+            customerId: newCustomer.id,
+            type: 'dropoff',
+          },
+          ...prev.notifications,
+        ],
+      }));
+    } else if (customerModal.target) {
+      const targetId = customerModal.target.id;
+      setState((prev) => ({
+        ...prev,
+        customers: prev.customers.map((c) =>
+          c.id === targetId ? { ...c, name, phone } : c
+        ),
+      }));
+    }
+  };
+
+  const handleDeleteCustomerConfirmed = () => {
+    if (!confirmDeleteCustomer) return;
+    const targetId = confirmDeleteCustomer.id;
+    const photoIdsToRemove = state.sessions
+      .filter((s) => s.customerId === targetId)
+      .flatMap((s) => s.photos.map((p) => p.id));
+    void deleteServerPhotos(photoIdsToRemove);
+    setState((prev) => ({
+      ...prev,
+      customers: prev.customers.filter((c) => c.id !== targetId),
+      sessions: prev.sessions.filter((s) => s.customerId !== targetId),
+    }));
+    if (selectedCustomerId === targetId) {
+      setSelectedCustomerId(null);
+      setSelectedSessionId(null);
+    }
+  };
+
+  const handleCreateSession = (customerId: string) => {
+    const customer = state.customers.find((c) => c.id === customerId);
+    const nowIso = new Date().toISOString();
+    const newSession: LaundrySession = {
+      id: `sess-${Date.now()}`,
+      customerId,
+      status: 'open',
+      starred: false,
+      price: 0,
+      notes: '',
+      createdAt: nowIso,
+      photos: [],
+    };
+    setState((prev) => ({
+      ...prev,
+      sessions: [newSession, ...prev.sessions],
+      notifications: [
+        {
+          id: `notif-${Date.now()}`,
+          title: 'New session started',
+          message: `Opened a new laundry session for ${customer?.name ?? 'customer'}.`,
+          createdAt: nowIso,
+          read: false,
+          customerId,
+          sessionId: newSession.id,
+          type: 'dropoff',
+        },
+        ...prev.notifications,
+      ],
+    }));
+    setSelectedCustomerId(customerId);
+    setSelectedSessionId(newSession.id);
+  };
+
+  const handleToggleStar = (sessionId: string) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) =>
+        s.id === sessionId ? { ...s, starred: !s.starred } : s
+      ),
+    }));
+  };
+
+  const handleToggleSessionStatus = (sessionId: string) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) => {
+        if (s.id !== sessionId) return s;
+        const nextStatus = s.status === 'open' ? 'completed' : 'open';
+        return {
+          ...s,
+          status: nextStatus,
+          completedAt: nextStatus === 'completed' ? new Date().toISOString() : undefined,
+        };
+      }),
+    }));
+  };
+
+  const handleUpdatePrice = (sessionId: string, price: number) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) => (s.id === sessionId ? { ...s, price } : s)),
+    }));
+  };
+
+  const handleUpdateNotes = (sessionId: string, notes: string) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) => (s.id === sessionId ? { ...s, notes } : s)),
+    }));
+  };
+
+  const handleAddPhotos = (sessionId: string, newPhotos: SessionPhoto[]) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) =>
+        s.id === sessionId ? { ...s, photos: [...s.photos, ...newPhotos] } : s
+      ),
+    }));
+  };
+
+  const handleDeletePhotos = (sessionId: string, photoIds: string[]) => {
+    const idSet = new Set(photoIds);
+    void deleteServerPhotos(photoIds);
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) =>
+        s.id === sessionId
+          ? { ...s, photos: s.photos.filter((p) => !idSet.has(p.id)) }
+          : s
+      ),
+    }));
+  };
+
+  const handleSaveSortedPhotos = (sessionId: string, sortedPhotoIds: string[]) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) =>
+        s.id === sessionId
+          ? { ...s, photos: applySortedPhotos(s.photos, sortedPhotoIds) }
+          : s
+      ),
+    }));
+  };
+
+  const handleDeleteSessionConfirmed = () => {
+    if (!confirmDeleteSession) return;
+    const targetId = confirmDeleteSession.id;
+    const photoIdsToRemove = confirmDeleteSession.photos.map((p) => p.id);
+    void deleteServerPhotos(photoIdsToRemove);
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.filter((s) => s.id !== targetId),
+    }));
+    if (selectedSessionId === targetId) {
+      setSelectedSessionId(null);
+    }
+  };
+
+  const handleResetDemo = () => {
+    void resetServerAppState().then(({ state: fresh, updatedAt }) => {
+      lastUpdatedAtRef.current = updatedAt;
+      setState(fresh);
+      setSelectedCustomerId(null);
+      setSelectedSessionId(null);
+      setActiveTab('customers');
+      setSearchQuery('');
+    });
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
+      <TopHeader
+        role={state.role}
+        notifications={state.notifications}
+        onToggleRole={handleToggleRole}
+        onMarkAllRead={handleMarkAllRead}
+        onOpenNotification={handleOpenNotification}
+        onOpenShiftModal={() => setShiftModalOpen(true)}
+      />
+
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 pt-5 pb-24">
+        {!stateLoaded ? (
+          <div className="py-16 flex flex-col items-center justify-center text-slate-500 gap-2">
+            <div className="w-7 h-7 rounded-full border-2 border-[#0D9488] border-t-transparent animate-spin" />
+            <span className="text-xs font-semibold">Loading shared pressing records...</span>
+          </div>
+        ) : selectedSession && sessionOwner ? (
+          <SessionDetailsView
+            customer={sessionOwner}
+            session={selectedSession}
+            onBackToCustomer={() => {
+              setSelectedCustomerId(sessionOwner.id);
+              setSelectedSessionId(null);
+            }}
+            onToggleStar={handleToggleStar}
+            onToggleStatus={handleToggleSessionStatus}
+            onUpdatePrice={handleUpdatePrice}
+            onUpdateNotes={handleUpdateNotes}
+            onAddPhotos={handleAddPhotos}
+            onDeletePhotos={handleDeletePhotos}
+            onSaveSortedPhotos={handleSaveSortedPhotos}
+            onDeleteSession={(sess) => setConfirmDeleteSession(sess)}
+          />
+        ) : selectedCustomer ? (
+          <CustomerDetailView
+            customer={selectedCustomer}
+            sessions={state.sessions}
+            onBack={() => setSelectedCustomerId(null)}
+            onEditCustomer={(cust) =>
+              setCustomerModal({ isOpen: true, mode: 'edit', target: cust })
+            }
+            onDeleteCustomer={(cust) => setConfirmDeleteCustomer(cust)}
+            onCreateSession={handleCreateSession}
+            onOpenSession={(sessionId) => setSelectedSessionId(sessionId)}
+            onToggleStar={handleToggleStar}
+            onDeleteSession={(sess) => setConfirmDeleteSession(sess)}
+          />
+        ) : activeTab === 'customers' ? (
+          <CustomersTab
+            customers={state.customers}
+            sessions={state.sessions}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            onOpenAddCustomer={() =>
+              setCustomerModal({ isOpen: true, mode: 'add', target: null })
+            }
+            onSelectCustomer={(id) => setSelectedCustomerId(id)}
+            onOpenChat={(cust) => setChatCustomer(cust)}
+          />
+        ) : activeTab === 'starred' ? (
+          <StarredTab
+            customers={state.customers}
+            sessions={state.sessions}
+            onUnstar={handleToggleStar}
+            onOpenSession={(customerId, sessionId) => {
+              setSelectedCustomerId(customerId);
+              setSelectedSessionId(sessionId);
+            }}
+          />
+        ) : activeTab === 'analytics' ? (
+          <AnalyticsTab
+            customers={state.customers}
+            sessions={state.sessions}
+            onSelectCustomer={(customerId) => {
+              setActiveTab('customers');
+              setSelectedCustomerId(customerId);
+              setSelectedSessionId(null);
+            }}
+          />
+        ) : (
+          <AiAnalysisTab
+            customers={state.customers}
+            sessions={state.sessions}
+            onOpenCustomer={(customerId) => {
+              setActiveTab('customers');
+              setSelectedCustomerId(customerId);
+              setSelectedSessionId(null);
+            }}
+          />
+        )}
+      </main>
+
+      <BottomNav
+        activeTab={activeTab}
+        starredCount={starredCount}
+        onSelectTab={handleSelectTab}
+      />
+
+      <CustomerFormModal
+        isOpen={customerModal.isOpen}
+        mode={customerModal.mode}
+        initialCustomer={customerModal.target}
+        onClose={() => setCustomerModal((prev) => ({ ...prev, isOpen: false }))}
+        onSubmit={handleSaveCustomer}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(confirmDeleteCustomer)}
+        title="Delete Customer?"
+        description={
+          confirmDeleteCustomer
+            ? `This will permanently remove ${confirmDeleteCustomer.name} and all their laundry sessions.`
+            : ''
+        }
+        confirmLabel="Delete Customer"
+        onClose={() => setConfirmDeleteCustomer(null)}
+        onConfirm={handleDeleteCustomerConfirmed}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(confirmDeleteSession)}
+        title="Delete Session?"
+        description="This laundry session and its attached garment photos will be permanently deleted."
+        confirmLabel="Delete Session"
+        onClose={() => setConfirmDeleteSession(null)}
+        onConfirm={handleDeleteSessionConfirmed}
+      />
+
+      <ChatModal
+        customer={chatCustomer}
+        sessions={state.sessions}
+        onClose={() => setChatCustomer(null)}
+      />
+
+      <ShiftModal
+        isOpen={shiftModalOpen}
+        role={state.role}
+        onClose={() => setShiftModalOpen(false)}
+        onSwitchRole={handleSetRole}
+        onResetDemo={handleResetDemo}
+      />
+    </div>
+  );
+}
