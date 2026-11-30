@@ -44,8 +44,7 @@ export async function fetchServerAppState(): Promise<{ state: AppState; updatedA
     const data = (await res.json()) as { state: Partial<AppState> | null; updatedAt?: number };
     if (
       !data.state ||
-      typeof data.state.seedVersion !== 'number' ||
-      data.state.seedVersion < CURRENT_SEED_VERSION
+      (typeof data.state.seedVersion === 'number' && data.state.seedVersion < CURRENT_SEED_VERSION)
     ) {
       return await resetServerAppState();
     }
