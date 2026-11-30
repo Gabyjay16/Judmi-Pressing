@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getSeedAppState, normalizeLoadedState } from './storage';
 
-test('normalizeLoadedState falls back cleanly on invalid payloads and preserves valid server state', () => {
+test('normalizeLoadedState falls back to an empty workspace on invalid payloads and preserves valid server state', () => {
   const fallback = normalizeLoadedState(null);
-  assert.ok(fallback.customers.length > 0);
-  assert.ok(fallback.sessions.length > 0);
+  assert.deepEqual(fallback.customers, []);
+  assert.deepEqual(fallback.sessions, []);
 
   const seed = getSeedAppState();
   const custom = normalizeLoadedState({

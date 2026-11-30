@@ -3,6 +3,7 @@ import { AiAnalysisTab } from './components/AiAnalysisTab';
 import { AnalyticsTab } from './components/AnalyticsTab';
 import { BottomNav } from './components/BottomNav';
 import { CustomerDetailView } from './components/CustomerDetailView';
+import { LoginGate } from './components/LoginGate';
 import { CustomersTab } from './components/CustomersTab';
 import { ChatModal, ConfirmModal, CustomerFormModal, ShiftModal } from './components/Modals';
 import { SessionDetailsView } from './components/SessionDetailsView';
@@ -27,6 +28,31 @@ import {
 } from './utils/storage';
 
 export default function App() {
+  const [authenticated, setAuthenticated] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch('/api/auth/session', { cache: 'no-store' })
+      .then(async (response) => {
+        const result = await response.json().catch(() => ({})) as { authenticated?: boolean };
+        if (active) setAuthenticated(Boolean(response.ok && result.authenticated));
+      })
+      .catch(() => {
+        if (active) setAuthenticated(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (authenticated === null) {
+    return <main className="grid min-h-dvh place-items-center bg-[#f8fafc] text-sm text-slate-500">Checking secure session…</main>;
+  }
+  if (!authenticated) return <LoginGate onAuthenticated={() => setAuthenticated(true)} />;
+  return <PressingApp />;
+}
+
+function PressingApp() {
   const [state, setState] = useState<AppState>(() => getSeedAppState());
   const [stateLoaded, setStateLoaded] = useState(false);
   const hasHydratedRef = useRef(false);

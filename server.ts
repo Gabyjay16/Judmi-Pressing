@@ -1,4 +1,5 @@
 import express from 'express';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -110,6 +111,98 @@ function writeStateEnvelope(state: unknown): Promise<number> {
 }
 
 app.use(express.json({ limit: '10mb' }));
+
+const SESSION_COOKIE = 'judmi_session';
+const SESSION_SECONDS = 12 * 60 * 60;
+
+function cookieValue(cookieHeader: string | undefined): string | null {
+  if (!cookieHeader) return null;
+  for (const item of cookieHeader.split(';')) {
+    const [key, ...value] = item.trim().split('=');
+    if (key === SESSION_COOKIE) return value.join('=') || null;
+  }
+  return null;
+}
+
+function sessionKey(password: string): string {
+  return `judmi-pressing-session-v1:${password}`;
+}
+
+function createSessionToken(password: string): string {
+  const payload = Buffer.from(JSON.stringify({ exp: Date.now() + SESSION_SECONDS * 1000 })).toString('base64url');
+  const signature = createHmac('sha256', sessionKey(password)).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function hasValidSession(cookieHeader: string | undefined, password: string): boolean {
+  const token = cookieValue(cookieHeader);
+  if (!token) return false;
+  const [payload, encodedSignature, extra] = token.split('.');
+  if (!payload || !encodedSignature || extra) return false;
+  try {
+    const expected = createHmac('sha256', sessionKey(password)).update(payload).digest();
+    const supplied = Buffer.from(encodedSignature, 'base64url');
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return false;
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { exp?: number };
+    return typeof parsed.exp === 'number' && parsed.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+app.get('/api/auth/session', (req, res) => {
+  const password = process.env.APP_PASSWORD;
+  if ((!password || password.length < 16) && process.env.NODE_ENV !== 'production') {
+    res.json({ authenticated: true, configured: false, development: true });
+    return;
+  }
+  res.json({ authenticated: Boolean(password && password.length >= 16 && hasValidSession(req.headers.cookie, password)), configured: Boolean(password && password.length >= 16) });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const password = process.env.APP_PASSWORD;
+  if ((!password || password.length < 16) && process.env.NODE_ENV !== 'production') {
+    res.json({ authenticated: true, development: true });
+    return;
+  }
+  if (!password || password.length < 16) {
+    res.status(503).json({ error: 'Sign-in is not configured.' });
+    return;
+  }
+  const submitted = req.body?.password;
+  if (typeof submitted !== 'string' || submitted.length > 1024) {
+    res.status(401).json({ error: 'Incorrect password.' });
+    return;
+  }
+  const submittedHash = createHash('sha256').update(submitted).digest();
+  const configuredHash = createHash('sha256').update(password).digest();
+  if (!timingSafeEqual(submittedHash, configuredHash)) {
+    res.status(401).json({ error: 'Incorrect password.' });
+    return;
+  }
+  res.cookie(SESSION_COOKIE, createSessionToken(password), {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'strict',
+    path: '/',
+    maxAge: SESSION_SECONDS * 1000,
+  });
+  res.json({ authenticated: true });
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.clearCookie(SESSION_COOKIE, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict', path: '/' });
+  res.json({ authenticated: false });
+});
+
+app.use('/api', (req, res, next) => {
+  if (req.path.startsWith('/auth/')) return next();
+  const password = process.env.APP_PASSWORD;
+  if ((!password || password.length < 16) && process.env.NODE_ENV !== 'production') return next();
+  if (!password || password.length < 16) return res.status(503).json({ error: 'Sign-in is not configured.' });
+  if (!hasValidSession(req.headers.cookie, password)) return res.status(401).json({ error: 'Authentication required.' });
+  return next();
+});
 
 app.get('/api/state', async (_req, res) => {
   const envelope = await readStateEnvelope();

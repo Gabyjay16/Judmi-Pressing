@@ -1,0 +1,13 @@
+name = "judmi-pressing"
+compatibility_date = "2026-11-30"
+pages_build_output_dir = "./dist"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "judmi-pressing-db"
+database_id = "91115bb5-0876-465c-b07e-e6a609aaaa8b"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "PHOTOS"
+bucket_name = "judmi-pressing-photos"
