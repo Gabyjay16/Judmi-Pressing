@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Shirt } from 'lucide-react';
+import { getInstantPreviewUrl, waitForPhotoUpload } from '../utils/imageProcessing';
 
 interface SmoothPhotoProps {
   src: string;
@@ -20,10 +21,15 @@ export function SmoothPhoto({
 }: SmoothPhotoProps) {
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const activeRef = useRef(true);
+
+  const instantUrl = getInstantPreviewUrl(src);
+  const resolvedSrc = instantUrl ?? (retryCount > 0 ? `${src}${src.includes('?') ? '&' : '?'}r=${retryCount}` : src);
 
   useEffect(() => {
-    let active = true;
+    activeRef.current = true;
     setReady(false);
     setFailed(false);
 
@@ -33,10 +39,10 @@ export function SmoothPhoto({
         img
           .decode()
           .then(() => {
-            if (active) setReady(true);
+            if (activeRef.current) setReady(true);
           })
           .catch(() => {
-            if (active) setReady(true);
+            if (activeRef.current) setReady(true);
           });
       } else {
         setReady(true);
@@ -44,8 +50,12 @@ export function SmoothPhoto({
     }
 
     return () => {
-      active = false;
+      activeRef.current = false;
     };
+  }, [resolvedSrc]);
+
+  useEffect(() => {
+    setRetryCount(0);
   }, [src]);
 
   const handleLoad = () => {
@@ -53,11 +63,28 @@ export function SmoothPhoto({
     if (img && typeof img.decode === 'function') {
       img
         .decode()
-        .then(() => setReady(true))
-        .catch(() => setReady(true));
+        .then(() => {
+          if (activeRef.current) setReady(true);
+        })
+        .catch(() => {
+          if (activeRef.current) setReady(true);
+        });
     } else {
       setReady(true);
     }
+  };
+
+  const handleError = () => {
+    const inflight = waitForPhotoUpload(src);
+    if (inflight && retryCount < 3) {
+      void inflight.then(() => {
+        if (activeRef.current) {
+          setRetryCount((c) => c + 1);
+        }
+      });
+      return;
+    }
+    setFailed(true);
   };
 
   if (failed) {
@@ -76,14 +103,14 @@ export function SmoothPhoto({
       )}
       <img
         ref={imgRef}
-        src={src}
+        src={resolvedSrc}
         alt={alt}
         draggable={false}
         loading="eager"
         decoding="async"
         referrerPolicy="no-referrer"
         onLoad={handleLoad}
-        onError={() => setFailed(true)}
+        onError={handleError}
         className={`${className} select-none ${
           ready ? 'opacity-100' : 'opacity-0'
         }`}

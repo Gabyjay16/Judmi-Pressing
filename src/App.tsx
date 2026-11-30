@@ -68,6 +68,10 @@ export default function App() {
   const [confirmDeleteSession, setConfirmDeleteSession] = useState<LaundrySession | null>(null);
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
 
+  const pendingSaveTimerRef = useRef<number | null>(null);
+  const latestStateRef = useRef<AppState>(state);
+  latestStateRef.current = state;
+
   useEffect(() => {
     let active = true;
     void fetch('/api/auth/worker/verify', { cache: 'no-store' })
@@ -104,35 +108,75 @@ export default function App() {
     };
   }, [workerToken]);
 
-  useEffect(() => {
+  const flushPendingSave = () => {
     if (!hasHydratedRef.current) return;
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = null;
+    }
     inFlightSavesRef.current += 1;
-    void saveServerAppState(state).then((updatedAt) => {
+    void saveServerAppState(latestStateRef.current).then((updatedAt) => {
       inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
       if (updatedAt > lastUpdatedAtRef.current) {
         lastUpdatedAtRef.current = updatedAt;
       }
     });
+  };
+
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+    }
+    pendingSaveTimerRef.current = window.setTimeout(() => {
+      pendingSaveTimerRef.current = null;
+      flushPendingSave();
+    }, 220);
+    return () => {
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+      }
+    };
   }, [state]);
 
   useEffect(() => {
     const syncIfUpdated = () => {
-      if (!hasHydratedRef.current || inFlightSavesRef.current > 0) return;
+      if (
+        !hasHydratedRef.current ||
+        inFlightSavesRef.current > 0 ||
+        pendingSaveTimerRef.current !== null
+      ) {
+        return;
+      }
       void fetchServerAppState().then(({ state: latest, updatedAt }) => {
-        if (updatedAt > lastUpdatedAtRef.current && inFlightSavesRef.current === 0) {
+        if (
+          updatedAt > lastUpdatedAtRef.current &&
+          inFlightSavesRef.current === 0 &&
+          pendingSaveTimerRef.current === null
+        ) {
           lastUpdatedAtRef.current = updatedAt;
           setState(latest);
         }
       });
     };
 
-    window.addEventListener('focus', syncIfUpdated);
     const onVis = () => {
-      if (document.visibilityState === 'visible') syncIfUpdated();
+      if (document.visibilityState === 'hidden') {
+        if (pendingSaveTimerRef.current !== null) flushPendingSave();
+      } else if (document.visibilityState === 'visible') {
+        syncIfUpdated();
+      }
     };
+    const onPageHide = () => {
+      if (pendingSaveTimerRef.current !== null) flushPendingSave();
+    };
+
+    window.addEventListener('focus', syncIfUpdated);
+    window.addEventListener('pagehide', onPageHide);
     document.addEventListener('visibilitychange', onVis);
     return () => {
       window.removeEventListener('focus', syncIfUpdated);
+      window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, []);

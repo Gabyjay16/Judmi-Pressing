@@ -42,11 +42,10 @@ export async function fetchServerAppState(): Promise<{ state: AppState; updatedA
       return { state: getSeedAppState(), updatedAt: 0 };
     }
     const data = (await res.json()) as { state: Partial<AppState> | null; updatedAt?: number };
-    if (
-      !data.state ||
-      (typeof data.state.seedVersion === 'number' && data.state.seedVersion < CURRENT_SEED_VERSION)
-    ) {
-      return await resetServerAppState();
+    if (!data.state) {
+      const seeded = getSeedAppState();
+      const updatedAt = await saveServerAppState(seeded);
+      return { state: seeded, updatedAt };
     }
 
     const normalized = normalizeLoadedState(data.state);

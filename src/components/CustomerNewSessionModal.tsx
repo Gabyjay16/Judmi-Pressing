@@ -96,11 +96,12 @@ export function CustomerNewSessionModal({
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = Array.from(e.target.files ?? []);
     if (fileList.length === 0) return;
+    e.target.value = '';
 
     setPhotoError('');
     setUploadProgress({
       percent: 5,
-      label: `Uploading 0/${fileList.length} dress photo(s)...`,
+      label: `Uploading 0 of ${fileList.length} dress photo(s) in Full HD...`,
     });
 
     const added: SessionPhoto[] = [];
@@ -117,16 +118,19 @@ export function CustomerNewSessionModal({
         caption: file.name.replace(/\.[^/.]+$/, '') || 'Uploaded garment',
         addedAt: new Date().toISOString(),
       });
-      const pct = Math.min(99, Math.round(((i + 1) / fileList.length) * 100));
+      const pct = Math.round(((i + 1) / fileList.length) * 100);
       setUploadProgress({
         percent: pct,
-        label: `Uploading ${i + 1}/${fileList.length} dress photo(s)...`,
+        label: `Uploading ${i + 1} of ${fileList.length} dress photo(s) in Full HD...`,
       });
     }
 
     setPhotos((prev) => [...prev, ...added]);
-    setUploadProgress(null);
-    e.target.value = '';
+    setUploadProgress({
+      percent: 100,
+      label: `Uploaded ${added.length} dress photo(s) in Full HD`,
+    });
+    window.setTimeout(() => setUploadProgress(null), 2000);
   };
 
   const handleSubmit = (e: React.FormEvent) => {

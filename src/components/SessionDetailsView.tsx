@@ -194,7 +194,7 @@ export function SessionDetailsView({
         completed: done,
         total,
         percent: pct,
-        label: `Uploading ${done} of ${total} photo${total === 1 ? '' : 's'}...`,
+        label: `Uploading ${done} of ${total} photo${total === 1 ? '' : 's'} in Full HD...`,
       });
 
       if (done < total) {
@@ -208,7 +208,7 @@ export function SessionDetailsView({
         completed: totalSaved,
         total,
         percent: 100,
-        label: `Uploaded ${totalSaved} photo${totalSaved === 1 ? '' : 's'} (HD saved, fast preview ready)`,
+        label: `Uploaded ${totalSaved} photo${totalSaved === 1 ? '' : 's'} in Full HD`,
       });
       setTimeout(() => setUploadProgress(null), 2600);
     } else {
@@ -762,19 +762,21 @@ export function SessionDetailsView({
                             </span>
                           )}
 
-                          <button
-                            type="button"
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setLightboxState({ index, mode: 'hd' });
-                            }}
-                            aria-label={`Open ${photo.caption} in Full HD`}
-                            title="Open in Full HD"
-                            className="absolute top-2.5 left-2.5 z-20 h-8 px-2.5 rounded-full bg-slate-900/80 hover:bg-[#0D9488] text-white text-[11px] font-extrabold tracking-wide flex items-center justify-center backdrop-blur-xs transition-colors"
-                          >
-                            HD
-                          </button>
+                          {photo.hasHd && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLightboxState({ index, mode: 'hd' });
+                              }}
+                              aria-label={`Open ${photo.caption} in Full HD`}
+                              title="Open in Full HD"
+                              className="absolute top-2.5 left-2.5 z-20 h-8 px-2.5 rounded-full bg-slate-900/80 hover:bg-[#0D9488] text-white text-[11px] font-extrabold tracking-wide flex items-center justify-center backdrop-blur-xs transition-colors"
+                            >
+                              HD
+                            </button>
+                          )}
                         </>
                       )}
 

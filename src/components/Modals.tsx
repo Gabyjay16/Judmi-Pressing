@@ -11,6 +11,7 @@ import {
   MessageSquare,
   RotateCcw,
   Send,
+  Smartphone,
   Trash2,
   UserCheck,
   X,
@@ -18,7 +19,15 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { Customer, LaundrySession, SessionPhoto, UserRole } from '../types/pressing';
-import { composeTwinPhoto, processImageSource } from '../utils/imageProcessing';
+import {
+  composeTwinPhoto,
+  processCapturedBlob,
+  processImageSource,
+  queueFastBlobInstant,
+  queueHdBlobInstant,
+  subscribePendingUploads,
+} from '../utils/imageProcessing';
+import { playSaveBeep, unlockAudioContext } from '../utils/sound';
 import { formatFCFA, formatShortDate, validateCustomerInput } from '../utils/pressingLogic';
 import {
   clampScale,
@@ -575,8 +584,10 @@ export function LightboxModal({
 
   if (activeIndex === null || !photos[activeIndex]) return null;
   const current = photos[activeIndex];
+  const hasHdAvailable = Boolean(current.hasHd && current.hdUrl);
+  const effectiveMode = hasHdAvailable ? resolutionMode : 'normal';
   const activeSrc =
-    resolutionMode === 'hd' ? current.hdUrl || current.url : current.url;
+    effectiveMode === 'hd' ? current.hdUrl || current.url : current.url;
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (scaleRef.current <= 1) return;
@@ -646,23 +657,29 @@ export function LightboxModal({
           </div>
           <div className="text-xs text-slate-400 tabular-nums">
             {activeIndex + 1} / {photos.length} ·{' '}
-            {resolutionMode === 'hd' ? 'Full HD (100% Quality)' : 'Low Resolution (75% · Fast)'}
+            {hasHdAvailable
+              ? effectiveMode === 'hd'
+                ? 'Full HD (100% Quality)'
+                : 'Standard (75% · Fast)'
+              : '75% Fast Capture'}
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => onChangeResolution(resolutionMode === 'hd' ? 'normal' : 'hd')}
-            aria-label={resolutionMode === 'hd' ? 'Switch to standard quality' : 'Switch to Full HD quality'}
-            className={`min-h-[38px] px-3 rounded-xl text-xs font-extrabold tracking-wide transition-colors ${
-              resolutionMode === 'hd'
-                ? 'bg-[#0D9488] text-white'
-                : 'bg-white/15 text-slate-200 hover:bg-white/25'
-            }`}
-          >
-            {resolutionMode === 'hd' ? 'HD 100%' : '75%'}
-          </button>
+          {hasHdAvailable && (
+            <button
+              type="button"
+              onClick={() => onChangeResolution(effectiveMode === 'hd' ? 'normal' : 'hd')}
+              aria-label={effectiveMode === 'hd' ? 'Switch to standard quality' : 'Switch to Full HD quality'}
+              className={`min-h-[38px] px-3 rounded-xl text-xs font-extrabold tracking-wide transition-colors ${
+                effectiveMode === 'hd'
+                  ? 'bg-[#0D9488] text-white'
+                  : 'bg-white/15 text-slate-200 hover:bg-white/25'
+              }`}
+            >
+              {effectiveMode === 'hd' ? 'HD 100%' : '75%'}
+            </button>
+          )}
 
           <button
             type="button"
@@ -801,128 +818,335 @@ const STUDIO_PRESETS = [
   },
 ];
 
+interface BrowserImageCapture {
+  takePhoto: (photoSettings?: { imageWidth?: number; imageHeight?: number }) => Promise<Blob>;
+  getPhotoCapabilities?: () => Promise<{
+    imageWidth?: { max?: number };
+    imageHeight?: { max?: number };
+  }>;
+}
+
+type BrowserImageCaptureCtor = new (track: MediaStreamTrack) => BrowserImageCapture;
+
 export function CameraModal({ isOpen, onClose, onCapture }: CameraModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const reusableCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
   const [streamActive, setStreamActive] = useState(false);
   const [cameraError, setCameraError] = useState(false);
   const [caption, setCaption] = useState('Garment intake photo');
+  const [saveHd, setSaveHd] = useState(false);
   const [twinMode, setTwinMode] = useState(false);
-  const [twinLeft, setTwinLeft] = useState<string | null>(null);
-  const [twinRight, setTwinRight] = useState<string | null>(null);
+  const [twinLeft, setTwinLeft] = useState<{ source: string | Blob; previewUrl: string } | null>(null);
+  const [twinRight, setTwinRight] = useState<{ source: string | Blob; previewUrl: string } | null>(null);
   const [processing, setProcessing] = useState(false);
   const [snappedCount, setSnappedCount] = useState(0);
+  const [bgPendingCount, setBgPendingCount] = useState(0);
+
+  const clearTwinSlots = () => {
+    setTwinLeft((prev) => {
+      if (prev && typeof prev.source !== 'string') URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    setTwinRight((prev) => {
+      if (prev && typeof prev.source !== 'string') URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+  };
+
+  useEffect(() => {
+    return subscribePendingUploads(setBgPendingCount);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
+    let cancelled = false;
     let stream: MediaStream | null = null;
+    videoTrackRef.current = null;
     setCameraError(false);
     setStreamActive(false);
+    setSaveHd(false);
     setTwinMode(false);
-    setTwinLeft(null);
-    setTwinRight(null);
+    clearTwinSlots();
     setProcessing(false);
     setSnappedCount(0);
 
-    if (navigator.mediaDevices?.getUserMedia) {
-      navigator.mediaDevices
-        .getUserMedia({ video: { facingMode: 'environment' } })
+    const openBestCameraStream = async (): Promise<MediaStream> => {
+      try {
+        // Default fast 720p stream gives consistent <50ms frame capture without GPU readback stalls;
+        // Full HD checkbox dynamically upgrades constraints + triggers ImageCapture.takePhoto().
+        return await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+      } catch {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'environment' },
+            audio: false,
+          });
+        } catch {
+          return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+      }
+    };
+
+    if (navigator.mediaDevices) {
+      void openBestCameraStream()
         .then((s) => {
+          if (cancelled) {
+            s.getTracks().forEach((t) => t.stop());
+            return;
+          }
           stream = s;
+          videoTrackRef.current = s.getVideoTracks()[0] ?? null;
           if (videoRef.current) {
             videoRef.current.srcObject = s;
             setStreamActive(true);
           }
         })
         .catch(() => {
-          setCameraError(true);
+          if (!cancelled) setCameraError(true);
         });
     } else {
       setCameraError(true);
     }
 
     return () => {
+      cancelled = true;
+      videoTrackRef.current = null;
+      clearTwinSlots();
+      if (reusableCanvasRef.current) {
+        reusableCanvasRef.current.width = 0;
+        reusableCanvasRef.current.height = 0;
+      }
       if (stream) {
         stream.getTracks().forEach((t) => t.stop());
       }
     };
   }, [isOpen]);
 
+  useEffect(() => {
+    const track = videoTrackRef.current;
+    if (!isOpen || !track || track.readyState !== 'live' || typeof track.applyConstraints !== 'function') {
+      return;
+    }
+    void track
+      .applyConstraints(
+        saveHd
+          ? { width: { ideal: 4096 }, height: { ideal: 3072 } }
+          : { width: { ideal: 1280 }, height: { ideal: 720 } }
+      )
+      .catch(() => undefined);
+  }, [isOpen, saveHd]);
+
   if (!isOpen) return null;
 
-  const captureFromVideoElement = (): string | null => {
+  const captureFromVideoElement = async (useFullHd: boolean): Promise<Blob | null> => {
     const video = videoRef.current;
     if (!video || !streamActive) return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 960;
+    const srcW = video.videoWidth || 1280;
+    const srcH = video.videoHeight || 720;
+    const maxDim = useFullHd ? Math.max(srcW, srcH) : 840;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const targetW = Math.max(1, Math.round(srcW * scale));
+    const targetH = Math.max(1, Math.round(srcH * scale));
+    const quality = useFullHd ? 1.0 : 0.65;
+
+    if (!useFullHd && typeof OffscreenCanvas !== 'undefined') {
+      try {
+        const off = new OffscreenCanvas(targetW, targetH);
+        const ctx = off.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, targetW, targetH);
+          return await off.convertToBlob({ type: 'image/jpeg', quality });
+        }
+      } catch {
+        // Fallback to reusable DOM canvas below
+      }
+    }
+
+    if (!reusableCanvasRef.current) {
+      reusableCanvasRef.current = document.createElement('canvas');
+    }
+    const canvas = reusableCanvasRef.current;
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      canvas.width = 0;
-      canvas.height = 0;
       return null;
     }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-    canvas.width = 0;
-    canvas.height = 0;
-    return dataUrl;
+    ctx.drawImage(video, 0, 0, targetW, targetH);
+    return new Promise((resolve) => {
+      canvas.toBlob(
+        (blob) => {
+          resolve(blob);
+        },
+        'image/jpeg',
+        quality
+      );
+    });
   };
 
-  const handlePhotoChosen = async (rawSrc: string, fallbackLabel: string) => {
+  const captureBestStillBlob = async (useFullHd: boolean): Promise<Blob | null> => {
+    if (useFullHd) {
+      const track = videoTrackRef.current;
+      const ImageCaptureApi = (
+        window as unknown as { ImageCapture?: BrowserImageCaptureCtor }
+      ).ImageCapture;
+
+      if (track && track.readyState === 'live' && typeof ImageCaptureApi === 'function') {
+        try {
+          const ic = new ImageCaptureApi(track);
+          let photoSettings: { imageWidth?: number; imageHeight?: number } | undefined;
+          if (typeof ic.getPhotoCapabilities === 'function') {
+            try {
+              const caps = await ic.getPhotoCapabilities();
+              if (caps.imageWidth?.max && caps.imageHeight?.max) {
+                photoSettings = {
+                  imageWidth: caps.imageWidth.max,
+                  imageHeight: caps.imageHeight.max,
+                };
+              }
+            } catch {
+              // Optional capabilities query failed; fall back to default takePhoto()
+            }
+          }
+          const stillBlob = await ic.takePhoto(photoSettings);
+          if (stillBlob && stillBlob.size > 0) {
+            return stillBlob;
+          }
+        } catch {
+          // Fall back to high-res video frame capture cleanly
+        }
+      }
+    }
+
+    return await captureFromVideoElement(useFullHd);
+  };
+
+  const handlePhotoChosen = async (
+    rawSource: string | Blob,
+    fallbackLabel: string,
+    useHdSnapshot = saveHd
+  ) => {
+    unlockAudioContext();
     if (!twinMode) {
       setProcessing(true);
-      const photoId = `ph-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const result = await processImageSource(rawSrc, photoId);
+      try {
+        const photoId = `ph-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const result =
+          typeof rawSource === 'string'
+            ? await processImageSource(rawSource, photoId, useHdSnapshot, { background: true })
+            : await processCapturedBlob(rawSource, photoId, useHdSnapshot, { background: true });
+        onCapture({
+          id: photoId,
+          url: result.normalUrl,
+          hdUrl: result.hdUrl,
+          storedInIdb: result.storedInIdb,
+          hasHd: result.hasHd,
+          caption: caption.trim() || fallbackLabel,
+          addedAt: new Date().toISOString(),
+          isTwin: false,
+        });
+        playSaveBeep();
+        setSnappedCount((c) => c + 1);
+      } finally {
+        setProcessing(false);
+      }
+      return;
+    }
+
+    const previewUrl =
+      typeof rawSource === 'string' ? rawSource : URL.createObjectURL(rawSource);
+    if (!twinLeft) {
+      setTwinLeft({ source: rawSource, previewUrl });
+      return;
+    }
+    if (!twinRight) {
+      setTwinRight({ source: rawSource, previewUrl });
+      return;
+    }
+    if (typeof rawSource !== 'string') {
+      URL.revokeObjectURL(previewUrl);
+    }
+  };
+
+  const handleVideoSnap = async () => {
+    const wantHd = saveHd;
+    unlockAudioContext();
+    setProcessing(true);
+    try {
+      const blob = await captureBestStillBlob(wantHd);
+      if (!blob) return;
+
+      if (!twinMode) {
+        const photoId = `ph-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const result = wantHd
+          ? queueHdBlobInstant(blob, photoId)
+          : queueFastBlobInstant(blob, photoId);
+        onCapture({
+          id: photoId,
+          url: result.normalUrl,
+          hdUrl: result.hdUrl,
+          storedInIdb: result.storedInIdb,
+          hasHd: result.hasHd,
+          caption: caption.trim() || 'Captured garment photo',
+          addedAt: new Date().toISOString(),
+          isTwin: false,
+        });
+        playSaveBeep();
+        setSnappedCount((c) => c + 1);
+        return;
+      }
+
       setProcessing(false);
+      await handlePhotoChosen(blob, 'Captured garment photo', wantHd);
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleNativeCameraFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const wantHd = saveHd;
+    e.target.value = '';
+    if (!file) return;
+    await handlePhotoChosen(file, 'Native camera garment photo', wantHd);
+  };
+
+  const handleSaveTwinPhoto = async () => {
+    if (!twinLeft || !twinRight) return;
+    const wantHd = saveHd;
+    unlockAudioContext();
+    setProcessing(true);
+    try {
+      const photoId = `ph-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const result = await composeTwinPhoto(twinLeft.source, twinRight.source, photoId, wantHd, {
+        background: true,
+      });
       onCapture({
         id: photoId,
         url: result.normalUrl,
         hdUrl: result.hdUrl,
         storedInIdb: result.storedInIdb,
         hasHd: result.hasHd,
-        caption: caption.trim() || fallbackLabel,
+        caption: caption.trim() || 'Twin garment photo',
         addedAt: new Date().toISOString(),
-        isTwin: false,
+        isTwin: true,
       });
+      playSaveBeep();
+      clearTwinSlots();
       setSnappedCount((c) => c + 1);
-      return;
+    } finally {
+      setProcessing(false);
     }
-
-    // Twin Photo mode: capture slot 1, then slot 2
-    if (!twinLeft) {
-      setTwinLeft(rawSrc);
-      return;
-    }
-    if (!twinRight) {
-      setTwinRight(rawSrc);
-    }
-  };
-
-  const handleVideoSnap = async () => {
-    const rawSrc = captureFromVideoElement();
-    if (!rawSrc) return;
-    await handlePhotoChosen(rawSrc, 'Captured garment photo');
-  };
-
-  const handleSaveTwinPhoto = async () => {
-    if (!twinLeft || !twinRight) return;
-    setProcessing(true);
-    const photoId = `ph-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const result = await composeTwinPhoto(twinLeft, twinRight, photoId);
-    setProcessing(false);
-    onCapture({
-      id: photoId,
-      url: result.normalUrl,
-      hdUrl: result.hdUrl,
-      storedInIdb: result.storedInIdb,
-      hasHd: result.hasHd,
-      caption: caption.trim() || 'Twin garment photo',
-      addedAt: new Date().toISOString(),
-      isTwin: true,
-    });
-    setTwinLeft(null);
-    setTwinRight(null);
-    setSnappedCount((c) => c + 1);
   };
 
   return (
@@ -945,6 +1169,12 @@ export function CameraModal({ isOpen, onClose, onCapture }: CameraModalProps) {
               {snappedCount > 0 && (
                 <p className="text-xs font-semibold text-[#059669] tabular-nums">
                   {snappedCount} {snappedCount === 1 ? 'photo' : 'photos'} saved to session
+                  {bgPendingCount > 0 ? ` · uploading ${bgPendingCount} in background...` : ''}
+                </p>
+              )}
+              {snappedCount === 0 && bgPendingCount > 0 && (
+                <p className="text-xs font-medium text-slate-500 tabular-nums">
+                  Uploading {bgPendingCount} {bgPendingCount === 1 ? 'photo' : 'photos'} in background...
                 </p>
               )}
             </div>
@@ -964,8 +1194,7 @@ export function CameraModal({ isOpen, onClose, onCapture }: CameraModalProps) {
             type="button"
             onClick={() => {
               setTwinMode(false);
-              setTwinLeft(null);
-              setTwinRight(null);
+              clearTwinSlots();
             }}
             className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition-colors ${
               !twinMode ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
@@ -978,8 +1207,7 @@ export function CameraModal({ isOpen, onClose, onCapture }: CameraModalProps) {
             type="button"
             onClick={() => {
               setTwinMode(true);
-              setTwinLeft(null);
-              setTwinRight(null);
+              clearTwinSlots();
             }}
             className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition-colors ${
               twinMode
@@ -1005,10 +1233,7 @@ export function CameraModal({ isOpen, onClose, onCapture }: CameraModalProps) {
               {(twinLeft || twinRight) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setTwinLeft(null);
-                    setTwinRight(null);
-                  }}
+                  onClick={clearTwinSlots}
                   className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900"
                 >
                   <RotateCcw className="w-3 h-3" />
@@ -1020,14 +1245,14 @@ export function CameraModal({ isOpen, onClose, onCapture }: CameraModalProps) {
             <div className="grid grid-cols-2 gap-2">
               <div className="aspect-square rounded-xl border border-dashed border-teal-200 bg-white overflow-hidden flex items-center justify-center">
                 {twinLeft ? (
-                  <img src={twinLeft} alt="Twin left slot" className="h-full w-full object-cover" />
+                  <img src={twinLeft.previewUrl} alt="Twin left slot" className="h-full w-full object-cover" />
                 ) : (
                   <span className="text-[11px] font-medium text-slate-400">1. First Shot</span>
                 )}
               </div>
               <div className="aspect-square rounded-xl border border-dashed border-teal-200 bg-white overflow-hidden flex items-center justify-center">
                 {twinRight ? (
-                  <img src={twinRight} alt="Twin right slot" className="h-full w-full object-cover" />
+                  <img src={twinRight.previewUrl} alt="Twin right slot" className="h-full w-full object-cover" />
                 ) : (
                   <span className="text-[11px] font-medium text-slate-400">2. Second Shot</span>
                 )}
@@ -1057,22 +1282,61 @@ export function CameraModal({ isOpen, onClose, onCapture }: CameraModalProps) {
           </div>
         )}
 
-        <div className="mb-3">
-          <label htmlFor="photo-caption-input" className="block text-xs font-semibold text-slate-600 mb-1">
-            Photo Label
+        <div className="mb-3 space-y-2.5">
+          <div>
+            <label htmlFor="photo-caption-input" className="block text-xs font-semibold text-slate-600 mb-1">
+              Photo Label
+            </label>
+            <input
+              id="photo-caption-input"
+              type="text"
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              placeholder="e.g. White silk shirt"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <label
+            htmlFor="camera-hd-checkbox"
+            className={`flex items-start gap-2.5 rounded-xl border px-3 py-2.5 cursor-pointer transition-colors ${
+              saveHd
+                ? 'border-[#0D9488] bg-teal-50/70'
+                : 'border-slate-200 bg-slate-50/70 hover:bg-slate-50'
+            }`}
+          >
+            <input
+              id="camera-hd-checkbox"
+              type="checkbox"
+              checked={saveHd}
+              onChange={(e) => setSaveHd(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0D9488] focus:ring-[#0D9488]"
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900">
+                Save in Full HD (100%)
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {saveHd
+                  ? 'Full sensor resolution & HD badge enabled — uploads in background so you can keep snapping or uncheck HD anytime.'
+                  : 'Off: saves almost instantly (~65% quality, 840px) with no HD icon.'}
+              </p>
+            </div>
           </label>
-          <input
-            id="photo-caption-input"
-            type="text"
-            value={caption}
-            onChange={(e) => setCaption(e.target.value)}
-            placeholder="e.g. White silk shirt"
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:bg-white focus:outline-none"
-          />
         </div>
 
+        <input
+          ref={nativeCameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          aria-label="Capture photo with native device camera"
+          onChange={(e) => void handleNativeCameraFile(e)}
+          className="hidden"
+        />
+
         {!cameraError ? (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-slate-900">
               <video
                 ref={videoRef}
@@ -1098,16 +1362,42 @@ export function CameraModal({ isOpen, onClose, onCapture }: CameraModalProps) {
                   ? 'Snap Photo 1'
                   : 'Snap Photo 2'
                 : processing
-                  ? 'Saving...'
+                  ? saveHd
+                    ? 'Saving Full HD photo...'
+                    : 'Saving fast photo...'
                   : 'Take Photo'}
+            </button>
+            <button
+              type="button"
+              disabled={processing || (twinMode && Boolean(twinLeft && twinRight))}
+              onClick={() => {
+                unlockAudioContext();
+                nativeCameraInputRef.current?.click();
+              }}
+              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50/70 hover:bg-teal-50 px-4 py-2 text-xs font-bold text-[#0D9488] transition-colors disabled:opacity-50"
+            >
+              <Smartphone className="w-4 h-4" />
+              <span>{saveHd ? 'Use Phone Camera App (Full HD)' : 'Use Phone Camera App (Fast)'}</span>
             </button>
           </div>
         ) : (
           <div className="space-y-3">
+            <button
+              type="button"
+              disabled={processing || (twinMode && Boolean(twinLeft && twinRight))}
+              onClick={() => {
+                unlockAudioContext();
+                nativeCameraInputRef.current?.click();
+              }}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0D9488] to-[#0891B2] px-4 py-2.5 text-sm font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-50"
+            >
+              <Smartphone className="w-4 h-4" />
+              <span>{saveHd ? 'Open Phone Camera (Full HD)' : 'Open Phone Camera (Fast)'}</span>
+            </button>
             <p className="text-xs text-slate-500">
               {twinMode
-                ? 'Live camera unavailable on this device. Tap any 2 garment presets below to combine them into a single Twin Photo:'
-                : 'Live camera is unavailable on this device. Tap any preset below to snap multiple garment photos continuously:'}
+                ? 'Live camera preview unavailable here. Use your phone camera above or tap 2 garment presets below:'
+                : 'Live camera preview is unavailable here. Use your phone camera above or tap a garment preset below:'}
             </p>
             <div className="grid grid-cols-2 gap-2.5">
               {STUDIO_PRESETS.map((preset) => (

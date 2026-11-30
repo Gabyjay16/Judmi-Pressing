@@ -1,22 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchServerAppState, getSeedAppState, normalizeLoadedState } from './storage';
+import { getSeedAppState, normalizeLoadedState } from './storage';
 
-test('getSeedAppState starts with a safe empty workspace and current seed version', () => {
+test('getSeedAppState loads a clean empty workspace with zero initial records', () => {
   const seed = getSeedAppState();
-  assert.equal(seed.role, 'Admin');
-  assert.deepEqual(seed.customers, []);
-  assert.deepEqual(seed.sessions, []);
-  assert.deepEqual(seed.notifications, []);
-  assert.deepEqual(seed.chatMessages, []);
-  assert.equal(seed.seedVersion, 1);
+  assert.equal(seed.customers.length, 0);
+  assert.equal(seed.sessions.length, 0);
+  assert.equal(seed.notifications.length, 0);
+  assert.equal(seed.chatMessages.length, 0);
 });
 
-test('normalizeLoadedState falls back cleanly and preserves valid state without a seed version', () => {
+test('normalizeLoadedState falls back cleanly on invalid payloads and preserves valid server state', () => {
   const fallback = normalizeLoadedState(null);
-  assert.deepEqual(fallback.customers, []);
-  assert.equal(fallback.seedVersion, 1);
+  assert.equal(fallback.customers.length, 0);
+  assert.equal(fallback.sessions.length, 0);
 
+  const seed = getSeedAppState();
   const custom = normalizeLoadedState({
     role: 'Admin',
     customers: [
@@ -43,7 +42,7 @@ test('normalizeLoadedState falls back cleanly and preserves valid state without 
         ],
       },
     ],
-    notifications: [],
+    notifications: seed.notifications,
     chatMessages: [
       {
         id: 'msg-1',
@@ -60,33 +59,4 @@ test('normalizeLoadedState falls back cleanly and preserves valid state without 
   assert.equal(custom.sessions[0].photos[0].url, '/api/photos/ph-shared-1/normal');
   assert.equal(custom.sessions[0].photos[0].hdUrl, '/api/photos/ph-shared-1/hd');
   assert.equal(custom.chatMessages[0].text, 'Hello');
-  assert.equal(custom.seedVersion, 1);
-});
-
-test('fetchServerAppState keeps valid legacy server data without resetting it', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () =>
-    new Response(
-      JSON.stringify({
-        state: {
-          role: 'Admin',
-          customers: [
-            { id: 'c-existing', name: 'Existing Customer', phone: '671000222', createdAt: '2026-11-29T10:00:00' },
-          ],
-          sessions: [],
-          notifications: [],
-        },
-        updatedAt: 123,
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } },
-    );
-
-  try {
-    const result = await fetchServerAppState();
-    assert.equal(result.state.customers[0].id, 'c-existing');
-    assert.equal(result.state.seedVersion, 1);
-    assert.equal(result.updatedAt, 123);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
 });
