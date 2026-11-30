@@ -70,6 +70,28 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    void fetch('/api/auth/worker/verify', { cache: 'no-store' })
+      .then(async (response) => response.ok ? response.json() as Promise<{ authenticated?: boolean }> : null)
+      .then((data) => {
+        if (active && data?.authenticated) {
+          setWorkerToken('active-session');
+          setAuthView('worker');
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!workerToken) {
+      hasHydratedRef.current = false;
+      setStateLoaded(false);
+      return;
+    }
+    let active = true;
+    setStateLoaded(false);
     void fetchServerAppState().then(({ state: loaded, updatedAt }) => {
       if (!active) return;
       lastUpdatedAtRef.current = updatedAt;
@@ -80,7 +102,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [workerToken]);
 
   useEffect(() => {
     if (!hasHydratedRef.current) return;
@@ -533,7 +555,12 @@ export default function App() {
   };
 
   const handleWorkerLogout = () => {
+    void fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     setWorkerToken(null);
+    hasHydratedRef.current = false;
+    lastUpdatedAtRef.current = 0;
+    setState(getSeedAppState());
+    setStateLoaded(false);
     setSelectedCustomerId(null);
     setSelectedSessionId(null);
     setWorkerChatCustomerId(null);

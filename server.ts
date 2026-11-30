@@ -184,6 +184,20 @@ function verifyWorkerToken(
   }
 }
 
+function readCookie(header: string | undefined, name: string): string | null {
+  for (const item of (header || '').split(';')) {
+    const separator = item.indexOf('=');
+    if (separator < 0 || item.slice(0, separator).trim() !== name) continue;
+    return item.slice(separator + 1).trim() || null;
+  }
+  return null;
+}
+
+function workerSessionCookie(token: string, maxAgeSeconds = 7 * 24 * 60 * 60): string {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `judmi_session=${token}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; SameSite=Lax${secure}`;
+}
+
 async function readWorkers(): Promise<WorkerCredentialRecord[]> {
   try {
     const raw = await fs.promises.readFile(WORKERS_FILE, 'utf8');
@@ -215,8 +229,8 @@ app.post('/api/auth/worker/signup', async (req, res) => {
     res.status(400).json({ error: 'Please enter a valid phone number (3–15 digits).' });
     return;
   }
-  if (password.length < 4) {
-    res.status(400).json({ error: 'Password must be at least 4 characters.' });
+  if (password.length < 8) {
+    res.status(400).json({ error: 'Password must be at least 8 characters.' });
     return;
   }
 
@@ -238,11 +252,8 @@ app.post('/api/auth/worker/signup', async (req, res) => {
 
   await writeWorkers([...workers, record]);
   const token = createWorkerToken(record);
-  res.json({
-    ok: true,
-    token,
-    worker: { id: record.id, phone: record.phone, role: record.role },
-  });
+  res.setHeader('Set-Cookie', workerSessionCookie(token));
+  res.json({ ok: true, authenticated: true, worker: { id: record.id, phone: record.phone, role: record.role } });
 });
 
 app.post('/api/auth/worker/login', async (req, res) => {
@@ -261,16 +272,13 @@ app.post('/api/auth/worker/login', async (req, res) => {
   }
 
   const token = createWorkerToken(worker);
-  res.json({
-    ok: true,
-    token,
-    worker: { id: worker.id, phone: worker.phone, role: worker.role },
-  });
+  res.setHeader('Set-Cookie', workerSessionCookie(token));
+  res.json({ ok: true, authenticated: true, worker: { id: worker.id, phone: worker.phone, role: worker.role } });
 });
 
 app.get('/api/auth/worker/verify', (req, res) => {
   const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  const token = readCookie(req.headers.cookie, 'judmi_session') || (header.startsWith('Bearer ') ? header.slice(7).trim() : '');
   const payload = token ? verifyWorkerToken(token) : null;
   if (!payload) {
     res.status(401).json({ authenticated: false });
@@ -280,6 +288,11 @@ app.get('/api/auth/worker/verify', (req, res) => {
     authenticated: true,
     worker: { id: payload.sub, phone: payload.phone, role: payload.role },
   });
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.setHeader('Set-Cookie', workerSessionCookie('', 0));
+  res.json({ authenticated: false });
 });
 
 app.get('/api/state', async (_req, res) => {

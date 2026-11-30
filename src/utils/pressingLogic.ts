@@ -209,8 +209,8 @@ export function validateWorkerAuthInput(
   if (!/^\d{3,15}$/.test(digits)) {
     errors.phone = 'Please enter a valid phone number (3–15 digits).';
   }
-  if (password.length < 4) {
-    errors.password = 'Password must be at least 4 characters.';
+  if (password.length < 8) {
+    errors.password = 'Password must be at least 8 characters.';
   }
   return {
     valid: Object.keys(errors).length === 0,

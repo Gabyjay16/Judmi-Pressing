@@ -1,7 +1,7 @@
 interface D1Statement {
   bind(...values: unknown[]): D1Statement;
   first<T = Record<string, unknown>>(): Promise<T | null>;
-  run(): Promise<unknown>;
+  run(): Promise<{ meta?: { changes?: number } }>;
 }
 
 interface D1Database {
@@ -46,6 +46,9 @@ interface AppStatePayload {
 
 const SESSION_COOKIE = 'judmi_session';
 const SESSION_SECONDS = 12 * 60 * 60;
+const WORKER_PASSWORD_ITERATIONS = 100_000;
+const WORKER_PASSWORD_MIN_LENGTH = 8;
+const WORKER_PASSWORD_MAX_LENGTH = 128;
 const MAX_STATE_BYTES = 10 * 1024 * 1024;
 const MAX_PHOTO_BYTES = 25 * 1024 * 1024;
 const PHOTO_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
@@ -97,8 +100,11 @@ async function signingKey(password: string): Promise<CryptoKey> {
   );
 }
 
-async function createSessionToken(password: string): Promise<string> {
-  const payload = toBase64Url(encoder.encode(JSON.stringify({ exp: Date.now() + SESSION_SECONDS * 1000 })));
+async function createSessionToken(
+  password: string,
+  claims: { phone?: string; role?: 'Worker' } = {}
+): Promise<string> {
+  const payload = toBase64Url(encoder.encode(JSON.stringify({ ...claims, exp: Date.now() + SESSION_SECONDS * 1000 })));
   const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(password), encoder.encode(payload)));
   return `${payload}.${toBase64Url(signature)}`;
 }
@@ -113,24 +119,32 @@ function cookieValue(request: Request, name: string): string | null {
   return null;
 }
 
-async function hasValidSession(request: Request, password: string): Promise<boolean> {
+async function readSessionClaims(
+  request: Request,
+  password: string
+): Promise<{ exp: number; phone?: string; role?: 'Worker' } | null> {
   const token = cookieValue(request, SESSION_COOKIE);
-  if (!token) return false;
+  if (!token) return null;
   const [payload, signature, extra] = token.split('.');
-  if (!payload || !signature || extra) return false;
+  if (!payload || !signature || extra) return null;
   const signatureBytes = fromBase64Url(signature);
   const payloadBytes = fromBase64Url(payload);
-  if (!signatureBytes || !payloadBytes) return false;
+  if (!signatureBytes || !payloadBytes) return null;
   try {
     const signatureBuffer = new ArrayBuffer(signatureBytes.byteLength);
     new Uint8Array(signatureBuffer).set(signatureBytes);
     const valid = await crypto.subtle.verify('HMAC', await signingKey(password), signatureBuffer, encoder.encode(payload));
-    if (!valid) return false;
-    const session = JSON.parse(new TextDecoder().decode(payloadBytes)) as { exp?: number };
-    return typeof session.exp === 'number' && session.exp > Date.now();
+    if (!valid) return null;
+    const session = JSON.parse(new TextDecoder().decode(payloadBytes)) as { exp?: number; phone?: string; role?: 'Worker' };
+    if (typeof session.exp !== 'number' || session.exp <= Date.now()) return null;
+    return { exp: session.exp, phone: session.phone, role: session.role };
   } catch {
-    return false;
+    return null;
   }
+}
+
+async function hasValidSession(request: Request, password: string): Promise<boolean> {
+  return (await readSessionClaims(request, password)) !== null;
 }
 
 async function constantTimeMatches(left: string, right: string): Promise<boolean> {
@@ -143,6 +157,28 @@ async function constantTimeMatches(left: string, right: string): Promise<boolean
   let difference = 0;
   for (let index = 0; index < aBytes.length; index += 1) difference |= aBytes[index] ^ bBytes[index];
   return difference === 0;
+}
+
+function normalizeWorkerPhone(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\D/g, '') : '';
+}
+
+async function hashWorkerPassword(password: string, salt: string): Promise<string> {
+  const saltBytes = fromBase64Url(salt);
+  if (!saltBytes) throw new Error('Invalid worker password salt.');
+  const saltBuffer = new ArrayBuffer(saltBytes.byteLength);
+  new Uint8Array(saltBuffer).set(saltBytes);
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: saltBuffer, iterations: WORKER_PASSWORD_ITERATIONS },
+    key,
+    256
+  );
+  return toBase64Url(new Uint8Array(bits));
+}
+
+async function verifyWorkerPassword(password: string, salt: string, expectedHash: string): Promise<boolean> {
+  return constantTimeMatches(await hashWorkerPassword(password, salt), expectedHash);
 }
 
 function originIsSame(request: Request): boolean {
@@ -281,6 +317,78 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/auth/logout' && request.method === 'POST') {
     return json({ authenticated: false }, 200, { 'Set-Cookie': sessionCookie('', 0) });
+  }
+
+  if (pathname === '/api/auth/worker/status' && request.method === 'GET') {
+    const row = await env.DB.prepare('SELECT COUNT(*) AS worker_count FROM worker_accounts').first<{ worker_count: number | string }>();
+    return json({ hasWorkers: Number(row?.worker_count ?? 0) > 0 });
+  }
+
+  if (pathname === '/api/auth/worker/signup' && request.method === 'POST') {
+    if (!env.APP_PASSWORD || env.APP_PASSWORD.length < 16) {
+      return json({ error: 'Worker sign-up is not configured. Ask the site owner for help.' }, 503);
+    }
+    let body: { phone?: unknown; password?: unknown };
+    try {
+      body = await request.json() as typeof body;
+    } catch {
+      return json({ error: 'Invalid JSON request.' }, 400);
+    }
+    const phone = normalizeWorkerPhone(body.phone);
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!/^\d{3,15}$/.test(phone)) return json({ error: 'Please enter a valid phone number (3–15 digits).' }, 400);
+    if (password.length < WORKER_PASSWORD_MIN_LENGTH || password.length > WORKER_PASSWORD_MAX_LENGTH) {
+      return json({ error: `Password must be ${WORKER_PASSWORD_MIN_LENGTH}–${WORKER_PASSWORD_MAX_LENGTH} characters.` }, 400);
+    }
+
+    const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+    const passwordHash = await hashWorkerPassword(password, salt);
+    const insert = await env.DB.prepare(
+      'INSERT INTO worker_accounts (id, phone, password_salt, password_hash, created_at) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM worker_accounts)'
+    ).bind(`wrk-${crypto.randomUUID()}`, phone, salt, passwordHash, new Date().toISOString()).run();
+    if (insert.meta?.changes !== 1) {
+      return json({ error: 'Worker sign-up is closed because an account already exists. Please log in.' }, 409);
+    }
+
+    const token = await createSessionToken(env.APP_PASSWORD, { phone, role: 'Worker' });
+    return json({ ok: true, authenticated: true, worker: { phone, role: 'Worker' } }, 200, {
+      'Set-Cookie': sessionCookie(token, SESSION_SECONDS),
+    });
+  }
+
+  if (pathname === '/api/auth/worker/login' && request.method === 'POST') {
+    if (!env.APP_PASSWORD || env.APP_PASSWORD.length < 16) {
+      return json({ error: 'Worker sign-in is not configured. Ask the site owner for help.' }, 503);
+    }
+    let body: { phone?: unknown; password?: unknown };
+    try {
+      body = await request.json() as typeof body;
+    } catch {
+      return json({ error: 'Invalid JSON request.' }, 400);
+    }
+    const phone = normalizeWorkerPhone(body.phone);
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!/^\d{3,15}$/.test(phone) || !password || password.length > WORKER_PASSWORD_MAX_LENGTH) {
+      return json({ error: 'Enter a valid phone number and password.' }, 400);
+    }
+    const worker = await env.DB.prepare(
+      'SELECT phone, password_salt, password_hash FROM worker_accounts WHERE phone = ?'
+    ).bind(phone).first<{ phone: string; password_salt: string; password_hash: string }>();
+    if (!worker || !(await verifyWorkerPassword(password, worker.password_salt, worker.password_hash))) {
+      return json({ error: 'Invalid phone number or password.' }, 401);
+    }
+
+    const token = await createSessionToken(env.APP_PASSWORD, { phone: worker.phone, role: 'Worker' });
+    return json({ ok: true, authenticated: true, worker: { phone: worker.phone, role: 'Worker' } }, 200, {
+      'Set-Cookie': sessionCookie(token, SESSION_SECONDS),
+    });
+  }
+
+  if (pathname === '/api/auth/worker/verify' && request.method === 'GET') {
+    if (!env.APP_PASSWORD || env.APP_PASSWORD.length < 16) return json({ authenticated: false }, 503);
+    const session = await readSessionClaims(request, env.APP_PASSWORD);
+    if (session?.role !== 'Worker' || !session.phone) return json({ authenticated: false }, 401);
+    return json({ authenticated: true, worker: { phone: session.phone, role: session.role } });
   }
 
   if (!env.APP_PASSWORD || env.APP_PASSWORD.length < 16) {

@@ -332,7 +332,10 @@ export function WorkerAuthView({ onBack, onAuthenticated }: WorkerAuthViewProps)
   useEffect(() => {
     let active = true;
     fetch('/api/auth/worker/status')
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error('Worker account status could not be loaded.');
+        return r.json();
+      })
       .then((data: { hasWorkers?: boolean }) => {
         if (!active) return;
         const exists = Boolean(data?.hasWorkers);
@@ -342,7 +345,10 @@ export function WorkerAuthView({ onBack, onAuthenticated }: WorkerAuthViewProps)
         }
       })
       .catch(() => {
-        if (active) setHasWorkers(true);
+        if (active) {
+          setHasWorkers(true);
+          setError('Could not check worker accounts. Please reload and try again.');
+        }
       });
     return () => {
       active = false;
@@ -371,15 +377,16 @@ export function WorkerAuthView({ onBack, onAuthenticated }: WorkerAuthViewProps)
       });
       const data = (await res.json()) as {
         token?: string;
+        authenticated?: boolean;
         worker?: { phone?: string };
         error?: string;
       };
-      if (!res.ok || !data.token) {
+      if (!res.ok || (!data.token && !data.authenticated)) {
         setError(data.error || 'Authentication failed. Please try again.');
         setSubmitting(false);
         return;
       }
-      onAuthenticated(data.token, data.worker?.phone || normalizePhoneDigits(phone));
+      onAuthenticated(data.token || 'cookie-session', data.worker?.phone || normalizePhoneDigits(phone));
     } catch {
       setError('Unable to reach server. Please try again.');
     } finally {
@@ -425,7 +432,7 @@ export function WorkerAuthView({ onBack, onAuthenticated }: WorkerAuthViewProps)
           <div
             role="tablist"
             aria-label="Worker authentication mode"
-            className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 mt-6"
+            className={`grid ${hasWorkers === true ? 'grid-cols-1' : 'grid-cols-2'} gap-1.5 p-1 rounded-xl bg-slate-100 mt-6`}
           >
             <button
               type="button"
@@ -443,22 +450,25 @@ export function WorkerAuthView({ onBack, onAuthenticated }: WorkerAuthViewProps)
             >
               Login
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'signup'}
-              onClick={() => {
-                setMode('signup');
-                setError('');
-              }}
-              className={`min-h-[40px] rounded-lg text-sm font-bold transition-colors ${
-                mode === 'signup'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Sign Up
-            </button>
+            {hasWorkers !== true && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'signup'}
+                disabled={hasWorkers === null}
+                onClick={() => {
+                  setMode('signup');
+                  setError('');
+                }}
+                className={`min-h-[40px] rounded-lg text-sm font-bold transition-colors disabled:opacity-50 ${
+                  mode === 'signup'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Sign Up
+              </button>
+            )}
           </div>
 
           {hasWorkers === false && mode === 'signup' && (
@@ -495,6 +505,10 @@ export function WorkerAuthView({ onBack, onAuthenticated }: WorkerAuthViewProps)
                   id="worker-password-input"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  minLength={8}
+                  maxLength={128}
+                  required
                   onChange={(e) => {
                     setPassword(e.target.value);
                     if (error) setError('');
@@ -537,7 +551,8 @@ export function WorkerAuthView({ onBack, onAuthenticated }: WorkerAuthViewProps)
 
           <div className="mt-5 pt-4 border-t border-slate-100 text-center text-sm text-slate-600">
             {mode === 'login' ? (
-              <>
+              hasWorkers === false ? (
+                <>
                 Don&apos;t have an account?{' '}
                 <button
                   type="button"
@@ -549,7 +564,12 @@ export function WorkerAuthView({ onBack, onAuthenticated }: WorkerAuthViewProps)
                 >
                   Sign up here
                 </button>
-              </>
+                </>
+              ) : hasWorkers === true ? (
+                'Worker account found? Log in with your phone number and password.'
+              ) : (
+                'Checking worker accounts…'
+              )
             ) : (
               <>
                 Already have an account?{' '}

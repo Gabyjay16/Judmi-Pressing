@@ -149,7 +149,8 @@ test('findCustomerByPhone matches exact, leading-zero, and +237 numbers', () => 
 test('validateWorkerAuthInput validates phone and password length', () => {
   assert.equal(validateWorkerAuthInput('12', 'secret').valid, false);
   assert.equal(validateWorkerAuthInput('681597837', '12').valid, false);
-  assert.equal(validateWorkerAuthInput('681597837', '1234').valid, true);
+  assert.equal(validateWorkerAuthInput('681597837', '1234567').valid, false);
+  assert.equal(validateWorkerAuthInput('681597837', '12345678').valid, true);
 });
 
 test('computeAnalytics filters correctly across week, month, custom, and all ranges', () => {
