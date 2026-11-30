@@ -162,10 +162,56 @@ export function validateCustomerInput(
   if (trimmedName.length < 2) {
     errors.name = 'Please enter a customer name (at least 2 characters).';
   }
-  if (!/^\d{6,15}$/.test(digitsOnly)) {
-    errors.phone = 'Please enter a valid phone number (6–15 digits).';
+  if (!/^\d{3,15}$/.test(digitsOnly)) {
+    errors.phone = 'Please enter a valid phone number (3–15 digits).';
   }
 
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+  };
+}
+
+export function normalizePhoneDigits(phone: string): string {
+  return phone.replace(/[^\d]/g, '');
+}
+
+export function formatWhatsAppUrl(phone: string): string {
+  const cleanPhone = normalizePhoneDigits(phone);
+  const waPhone =
+    cleanPhone.length === 9 && (cleanPhone.startsWith('6') || cleanPhone.startsWith('2'))
+      ? `237${cleanPhone}`
+      : cleanPhone;
+  return `https://wa.me/${waPhone}`;
+}
+
+export function findCustomerByPhone(customers: Customer[], phoneInput: string): Customer | null {
+  const digits = normalizePhoneDigits(phoneInput);
+  if (!digits) return null;
+
+  const exact = customers.find((c) => normalizePhoneDigits(c.phone) === digits);
+  if (exact) return exact;
+
+  if (digits.startsWith('237') && digits.length > 6) {
+    const localDigits = digits.slice(3);
+    return customers.find((c) => normalizePhoneDigits(c.phone) === localDigits) ?? null;
+  }
+
+  return null;
+}
+
+export function validateWorkerAuthInput(
+  phone: string,
+  password: string
+): { valid: boolean; errors: { phone?: string; password?: string } } {
+  const errors: { phone?: string; password?: string } = {};
+  const digits = normalizePhoneDigits(phone);
+  if (!/^\d{3,15}$/.test(digits)) {
+    errors.phone = 'Please enter a valid phone number (3–15 digits).';
+  }
+  if (password.length < 4) {
+    errors.password = 'Password must be at least 4 characters.';
+  }
   return {
     valid: Object.keys(errors).length === 0,
     errors,

@@ -9,13 +9,19 @@ export type AnalyticsRange = 'week' | 'month' | 'custom' | 'all';
 export interface SessionPhoto {
   id: string;
   url: string;      // Normal/standard resolution (75%) for fast grid loading
-  hdUrl?: string;   // Optional direct Full HD URL (100%) when not loaded lazily from IndexedDB
+  hdUrl?: string;   // Optional direct Full HD URL (100%)
   caption: string;
   addedAt: string;
   isTwin?: boolean;
   sorted?: boolean;
   storedInIdb?: boolean;
   hasHd?: boolean;
+}
+
+export interface SessionLocation {
+  label: string;
+  lat?: number;
+  lng?: number;
 }
 
 export interface LaundrySession {
@@ -28,6 +34,8 @@ export interface LaundrySession {
   createdAt: string;
   completedAt?: string;
   autoClosed?: boolean;
+  location?: SessionLocation;
+  lastPokedAt?: string;
   photos: SessionPhoto[];
 }
 
@@ -38,6 +46,16 @@ export interface Customer {
   createdAt: string;
 }
 
+export interface ChatMessage {
+  id: string;
+  customerId: string;
+  sender: 'customer' | 'worker';
+  text: string;
+  createdAt: string;
+  sessionId?: string;
+  isVoiceNote?: boolean;
+}
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -46,7 +64,7 @@ export interface NotificationItem {
   read: boolean;
   customerId?: string;
   sessionId?: string;
-  type: 'dropoff' | 'ready' | 'priority' | 'payment';
+  type: 'dropoff' | 'ready' | 'priority' | 'payment' | 'poke' | 'chat';
 }
 
 export interface CustomDateRange {
@@ -107,5 +125,7 @@ export interface AppState {
   customers: Customer[];
   sessions: LaundrySession[];
   notifications: NotificationItem[];
+  chatMessages: ChatMessage[];
   role: UserRole;
+  seedVersion?: number;
 }

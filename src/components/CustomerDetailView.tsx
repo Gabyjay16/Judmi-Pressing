@@ -4,6 +4,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  MessageCircle,
   Pencil,
   Plus,
   Shirt,
@@ -24,6 +25,7 @@ interface CustomerDetailViewProps {
   onOpenSession: (sessionId: string) => void;
   onToggleStar: (sessionId: string) => void;
   onDeleteSession: (session: LaundrySession) => void;
+  onOpenInAppChat?: (customer: Customer) => void;
 }
 
 export function CustomerDetailView({
@@ -36,6 +38,7 @@ export function CustomerDetailView({
   onOpenSession,
   onToggleStar,
   onDeleteSession,
+  onOpenInAppChat,
 }: CustomerDetailViewProps) {
   const customerSessions = [...sessions]
     .filter((s) => s.customerId === customer.id)
@@ -74,7 +77,7 @@ export function CustomerDetailView({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
           <button
             type="button"
             onClick={() => onEditCustomer(customer)}
@@ -91,6 +94,16 @@ export function CustomerDetailView({
             <Trash2 className="w-4 h-4" />
             <span>Delete</span>
           </button>
+          {onOpenInAppChat && (
+            <button
+              type="button"
+              onClick={() => onOpenInAppChat(customer)}
+              className="col-span-2 sm:col-span-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 transition-colors"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>In-App Chat</span>
+            </button>
+          )}
         </div>
 
         <button

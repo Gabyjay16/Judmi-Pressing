@@ -1,10 +1,15 @@
-import { INITIAL_APP_STATE } from '../data/seedData';
+import { CURRENT_SEED_VERSION, INITIAL_APP_STATE } from '../data/seedData';
 import type { AppState } from '../types/pressing';
 import { autoCloseExpiredSessions } from './pressingLogic';
 
 export function getSeedAppState(): AppState {
   const { sessions } = autoCloseExpiredSessions(INITIAL_APP_STATE.sessions);
-  return { ...INITIAL_APP_STATE, sessions };
+  return {
+    ...INITIAL_APP_STATE,
+    sessions,
+    chatMessages: INITIAL_APP_STATE.chatMessages ?? [],
+    seedVersion: CURRENT_SEED_VERSION,
+  };
 }
 
 export function normalizeLoadedState(rawState: Partial<AppState> | null | undefined): AppState {
@@ -23,6 +28,8 @@ export function normalizeLoadedState(rawState: Partial<AppState> | null | undefi
     customers: rawState.customers,
     sessions,
     notifications: rawState.notifications,
+    chatMessages: Array.isArray(rawState.chatMessages) ? rawState.chatMessages : [],
+    seedVersion: typeof rawState.seedVersion === 'number' ? rawState.seedVersion : CURRENT_SEED_VERSION,
   };
 }
 
@@ -35,10 +42,12 @@ export async function fetchServerAppState(): Promise<{ state: AppState; updatedA
       return { state: getSeedAppState(), updatedAt: 0 };
     }
     const data = (await res.json()) as { state: Partial<AppState> | null; updatedAt?: number };
-    if (!data.state) {
-      const seeded = getSeedAppState();
-      const updatedAt = await saveServerAppState(seeded);
-      return { state: seeded, updatedAt };
+    if (
+      !data.state ||
+      typeof data.state.seedVersion !== 'number' ||
+      data.state.seedVersion < CURRENT_SEED_VERSION
+    ) {
+      return await resetServerAppState();
     }
 
     const normalized = normalizeLoadedState(data.state);

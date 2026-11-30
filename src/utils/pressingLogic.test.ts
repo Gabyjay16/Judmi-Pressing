@@ -8,12 +8,15 @@ import {
   computeBusinessInsights,
   filterCustomers,
   filterSessionsByRange,
+  findCustomerByPhone,
   formatFCFA,
   formatRelativeDate,
   formatSessionTimestamp,
   formatShortDate,
+  formatWhatsAppUrl,
   sortPhotos,
   validateCustomerInput,
+  validateWorkerAuthInput,
 } from './pressingLogic';
 import type { Customer, LaundrySession } from '../types/pressing';
 
@@ -21,7 +24,8 @@ const refNow = new Date('2026-11-29T10:30:00');
 
 const sampleCustomers: Customer[] = [
   { id: 'c1', name: 'Esther Building', phone: '671445419', createdAt: '2026-11-01T09:00:00' },
-  { id: 'c2', name: 'Ghost Nac', phone: '694821503', createdAt: '2026-11-05T11:00:00' },
+  { id: 'c2', name: 'Ghost Nac', phone: '658997906', createdAt: '2026-11-05T11:00:00' },
+  { id: 'c3', name: 'Bike man', phone: '0008', createdAt: '2026-11-05T10:00:00' },
 ];
 
 const sampleSessions: LaundrySession[] = [
@@ -85,10 +89,9 @@ test('formatShortDate and formatSessionTimestamp produce expected display string
 
 test('filterCustomers matches by name/phone and orders by most recent photo upload', () => {
   assert.equal(filterCustomers(sampleCustomers, sampleSessions, 'esther', refNow).length, 1);
-  assert.equal(filterCustomers(sampleCustomers, sampleSessions, '69482', refNow)[0].id, 'c2');
+  assert.equal(filterCustomers(sampleCustomers, sampleSessions, '65899', refNow)[0].id, 'c2');
   assert.equal(filterCustomers(sampleCustomers, sampleSessions, 'xyz', refNow).length, 0);
 
-  // If a newer photo is uploaded to c2's older session, c2 moves to the top
   const sessionsWithRecentUpload: LaundrySession[] = sampleSessions.map((s) =>
     s.id === 's2'
       ? {
@@ -118,10 +121,35 @@ test('autoCloseExpiredSessions closes open sessions older than 3 days and preser
   assert.equal(closed?.autoClosed, true);
 });
 
-test('validateCustomerInput enforces required name and valid phone digits', () => {
+test('validateCustomerInput enforces required name and valid 3-15 digit phone codes', () => {
   assert.equal(validateCustomerInput('A', '671445419').valid, false);
-  assert.equal(validateCustomerInput('Civitas', '123').valid, false);
+  assert.equal(validateCustomerInput('Civitas', '12').valid, false);
+  assert.equal(validateCustomerInput('Civitas', '1480').valid, true);
+  assert.equal(validateCustomerInput('Yeri Benz', '000').valid, true);
   assert.equal(validateCustomerInput('Civitas', '671445419').valid, true);
+});
+
+test('formatWhatsAppUrl builds clean WhatsApp links without prefilled text', () => {
+  const url9 = formatWhatsAppUrl('671445419');
+  assert.equal(url9, 'https://wa.me/237671445419');
+  assert.equal(url9.includes('?text='), false);
+
+  const urlShort = formatWhatsAppUrl('1480');
+  assert.equal(urlShort, 'https://wa.me/1480');
+  assert.equal(urlShort.includes('?text='), false);
+});
+
+test('findCustomerByPhone matches exact, leading-zero, and +237 numbers', () => {
+  assert.equal(findCustomerByPhone(sampleCustomers, '658997906')?.id, 'c2');
+  assert.equal(findCustomerByPhone(sampleCustomers, '+237 658 997 906')?.id, 'c2');
+  assert.equal(findCustomerByPhone(sampleCustomers, '0008')?.id, 'c3');
+  assert.equal(findCustomerByPhone(sampleCustomers, '999999'), null);
+});
+
+test('validateWorkerAuthInput validates phone and password length', () => {
+  assert.equal(validateWorkerAuthInput('12', 'secret').valid, false);
+  assert.equal(validateWorkerAuthInput('681597837', '12').valid, false);
+  assert.equal(validateWorkerAuthInput('681597837', '1234').valid, true);
 });
 
 test('computeAnalytics filters correctly across week, month, custom, and all ranges', () => {

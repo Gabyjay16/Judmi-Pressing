@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Bell, Building2, CheckCheck, LogOut, Shirt, User, X } from 'lucide-react';
+import { Bell, Building2, CheckCheck, LogOut, User, X } from 'lucide-react';
 import type { NotificationItem, UserRole } from '../types/pressing';
 import { formatRelativeDate } from '../utils/pressingLogic';
+import { BrandLogo } from './BrandLogo';
 
 interface TopHeaderProps {
   role: UserRole;
@@ -29,9 +30,7 @@ export function TopHeader({
       <div className="max-w-5xl mx-auto h-full px-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-2 shrink-0">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#0D9488] to-[#0891B2] flex items-center justify-center text-white shadow-xs">
-              <Shirt className="w-4 h-4" />
-            </div>
+            <BrandLogo size="sm" />
             <span className="text-base font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
               Judmi Pressing
             </span>

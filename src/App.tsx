@@ -1,19 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AiAnalysisTab } from './components/AiAnalysisTab';
 import { AnalyticsTab } from './components/AnalyticsTab';
+import {
+  CustomerLoginModal,
+  CustomerSignUpModal,
+  WorkerAuthView,
+} from './components/AuthModals';
 import { BottomNav } from './components/BottomNav';
+import { CustomerChatView } from './components/CustomerChatView';
 import { CustomerDetailView } from './components/CustomerDetailView';
-import { LoginGate } from './components/LoginGate';
+import { CustomerPortalView } from './components/CustomerPortalView';
 import { CustomersTab } from './components/CustomersTab';
-import { ChatModal, ConfirmModal, CustomerFormModal, ShiftModal } from './components/Modals';
+import { LandingPage } from './components/LandingPage';
+import { ConfirmModal, CustomerFormModal, ShiftModal } from './components/Modals';
+import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { SessionDetailsView } from './components/SessionDetailsView';
 import { StarredTab } from './components/StarredTab';
 import { TopHeader } from './components/TopHeader';
 import type {
   AppState,
+  ChatMessage,
   Customer,
   LaundrySession,
   NotificationItem,
+  SessionLocation,
   SessionPhoto,
   TabId,
   UserRole,
@@ -27,40 +37,25 @@ import {
   saveServerAppState,
 } from './utils/storage';
 
+type AuthView = 'landing' | 'worker-auth' | 'worker' | 'customer' | 'customer-chat';
+
 export default function App() {
-  const [authenticated, setAuthenticated] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    void fetch('/api/auth/session', { cache: 'no-store' })
-      .then(async (response) => {
-        const result = await response.json().catch(() => ({})) as { authenticated?: boolean };
-        if (active) setAuthenticated(Boolean(response.ok && result.authenticated));
-      })
-      .catch(() => {
-        if (active) setAuthenticated(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  if (authenticated === null) {
-    return <main className="grid min-h-dvh place-items-center bg-[#f8fafc] text-sm text-slate-500">Checking secure session…</main>;
-  }
-  if (!authenticated) return <LoginGate onAuthenticated={() => setAuthenticated(true)} />;
-  return <PressingApp />;
-}
-
-function PressingApp() {
   const [state, setState] = useState<AppState>(() => getSeedAppState());
   const [stateLoaded, setStateLoaded] = useState(false);
   const hasHydratedRef = useRef(false);
   const lastUpdatedAtRef = useRef(0);
   const inFlightSavesRef = useRef(0);
+
+  const [authView, setAuthView] = useState<AuthView>('landing');
+  const [workerToken, setWorkerToken] = useState<string | null>(null);
+  const [loggedInCustomerId, setLoggedInCustomerId] = useState<string | null>(null);
+  const [customerLoginOpen, setCustomerLoginOpen] = useState(false);
+  const [customerSignUpOpen, setCustomerSignUpOpen] = useState(false);
+
   const [activeTab, setActiveTab] = useState<TabId>('customers');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [workerChatCustomerId, setWorkerChatCustomerId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
   const [customerModal, setCustomerModal] = useState<{
@@ -71,7 +66,6 @@ function PressingApp() {
 
   const [confirmDeleteCustomer, setConfirmDeleteCustomer] = useState<Customer | null>(null);
   const [confirmDeleteSession, setConfirmDeleteSession] = useState<LaundrySession | null>(null);
-  const [chatCustomer, setChatCustomer] = useState<Customer | null>(null);
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
 
   useEffect(() => {
@@ -135,8 +129,14 @@ function PressingApp() {
     return () => window.clearInterval(interval);
   }, []);
 
-  const selectedCustomer = state.customers.find((c) => c.id === selectedCustomerId) ?? null;
-  const selectedSession = state.sessions.find((s) => s.id === selectedSessionId) ?? null;
+  const loggedInCustomer =
+    state.customers.find((c) => c.id === loggedInCustomerId) ?? null;
+  const selectedCustomer =
+    state.customers.find((c) => c.id === selectedCustomerId) ?? null;
+  const workerChatCustomer =
+    state.customers.find((c) => c.id === workerChatCustomerId) ?? null;
+  const selectedSession =
+    state.sessions.find((s) => s.id === selectedSessionId) ?? null;
   const sessionOwner = selectedSession
     ? state.customers.find((c) => c.id === selectedSession.customerId) ?? null
     : null;
@@ -147,6 +147,7 @@ function PressingApp() {
     setActiveTab(tab);
     setSelectedCustomerId(null);
     setSelectedSessionId(null);
+    setWorkerChatCustomerId(null);
   };
 
   const handleToggleRole = () => {
@@ -175,12 +176,24 @@ function PressingApp() {
       ),
     }));
 
+    if (item.type === 'chat' && item.customerId) {
+      const custExists = state.customers.some((c) => c.id === item.customerId);
+      if (custExists) {
+        setActiveTab('customers');
+        setSelectedCustomerId(item.customerId);
+        setSelectedSessionId(null);
+        setWorkerChatCustomerId(item.customerId);
+        return;
+      }
+    }
+
     if (item.sessionId && item.customerId) {
       const exists = state.sessions.some((s) => s.id === item.sessionId);
       if (exists) {
         setActiveTab('customers');
         setSelectedCustomerId(item.customerId);
         setSelectedSessionId(item.sessionId);
+        setWorkerChatCustomerId(null);
         return;
       }
     }
@@ -191,6 +204,7 @@ function PressingApp() {
         setActiveTab('customers');
         setSelectedCustomerId(item.customerId);
         setSelectedSessionId(null);
+        setWorkerChatCustomerId(null);
       }
     }
   };
@@ -230,6 +244,35 @@ function PressingApp() {
     }
   };
 
+  const handleCustomerCreateAccount = (name: string, phone: string): Customer => {
+    const newCustomer: Customer = {
+      id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      phone,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      customers: [newCustomer, ...prev.customers],
+      notifications: [
+        {
+          id: `notif-${Date.now()}`,
+          title: 'New customer sign-up',
+          message: `${name} (${phone}) created a customer account.`,
+          createdAt: new Date().toISOString(),
+          read: false,
+          customerId: newCustomer.id,
+          type: 'dropoff',
+        },
+        ...prev.notifications,
+      ],
+    }));
+    setLoggedInCustomerId(newCustomer.id);
+    setCustomerSignUpOpen(false);
+    setAuthView('customer');
+    return newCustomer;
+  };
+
   const handleDeleteCustomerConfirmed = () => {
     if (!confirmDeleteCustomer) return;
     const targetId = confirmDeleteCustomer.id;
@@ -241,10 +284,12 @@ function PressingApp() {
       ...prev,
       customers: prev.customers.filter((c) => c.id !== targetId),
       sessions: prev.sessions.filter((s) => s.customerId !== targetId),
+      chatMessages: prev.chatMessages.filter((m) => m.customerId !== targetId),
     }));
     if (selectedCustomerId === targetId) {
       setSelectedCustomerId(null);
       setSelectedSessionId(null);
+      setWorkerChatCustomerId(null);
     }
   };
 
@@ -280,6 +325,114 @@ function PressingApp() {
     }));
     setSelectedCustomerId(customerId);
     setSelectedSessionId(newSession.id);
+  };
+
+  const handleCustomerCreateSession = (payload: {
+    photos: SessionPhoto[];
+    notes: string;
+    location?: SessionLocation;
+  }) => {
+    if (!loggedInCustomer) return;
+    const nowIso = new Date().toISOString();
+    const newSession: LaundrySession = {
+      id: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      customerId: loggedInCustomer.id,
+      status: 'open',
+      starred: false,
+      price: 0,
+      notes: payload.notes,
+      location: payload.location,
+      createdAt: nowIso,
+      photos: payload.photos,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      sessions: [newSession, ...prev.sessions],
+      notifications: [
+        {
+          id: `notif-${Date.now()}`,
+          title: 'Customer session submitted',
+          message: `${loggedInCustomer.name} started a new session${
+            payload.photos.length > 0 ? ` with ${payload.photos.length} photo(s)` : ''
+          }.`,
+          createdAt: nowIso,
+          read: false,
+          customerId: loggedInCustomer.id,
+          sessionId: newSession.id,
+          type: 'dropoff',
+        },
+        ...prev.notifications,
+      ],
+    }));
+  };
+
+  const handleCustomerPokeSession = (sessionId: string) => {
+    if (!loggedInCustomer) return;
+    const nowIso = new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) =>
+        s.id === sessionId ? { ...s, lastPokedAt: nowIso } : s
+      ),
+      notifications: [
+        {
+          id: `notif-${Date.now()}`,
+          title: 'Dress photo reminder',
+          message: `${loggedInCustomer.name} tapped Poke dresses on an active session.`,
+          createdAt: nowIso,
+          read: false,
+          customerId: loggedInCustomer.id,
+          sessionId,
+          type: 'poke',
+        },
+        ...prev.notifications,
+      ],
+    }));
+  };
+
+  const handleMarkCustomerNotificationsRead = () => {
+    if (!loggedInCustomer) return;
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.customerId === loggedInCustomer.id ? { ...n, read: true } : n
+      ),
+    }));
+  };
+
+  const handleSendChatMessage = (
+    customerId: string,
+    text: string,
+    sender: 'customer' | 'worker',
+    isVoiceNote?: boolean
+  ) => {
+    const customer = state.customers.find((c) => c.id === customerId);
+    const nowIso = new Date().toISOString();
+    const message: ChatMessage = {
+      id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      customerId,
+      sender,
+      text,
+      createdAt: nowIso,
+      isVoiceNote,
+    };
+    setState((prev) => ({
+      ...prev,
+      chatMessages: [...prev.chatMessages, message],
+      notifications: [
+        {
+          id: `notif-${Date.now()}`,
+          title: sender === 'customer' ? `Message from ${customer?.name ?? 'customer'}` : 'Reply sent to customer',
+          message: text,
+          createdAt: nowIso,
+          read: false,
+          customerId,
+          type: 'chat',
+        },
+        ...prev.notifications,
+      ],
+    }));
   };
 
   const handleToggleStar = (sessionId: string) => {
@@ -373,153 +526,259 @@ function PressingApp() {
       setState(fresh);
       setSelectedCustomerId(null);
       setSelectedSessionId(null);
+      setWorkerChatCustomerId(null);
       setActiveTab('customers');
       setSearchQuery('');
     });
   };
 
-  return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
-      <TopHeader
-        role={state.role}
-        notifications={state.notifications}
-        onToggleRole={handleToggleRole}
-        onMarkAllRead={handleMarkAllRead}
-        onOpenNotification={handleOpenNotification}
-        onOpenShiftModal={() => setShiftModalOpen(true)}
+  const handleWorkerLogout = () => {
+    setWorkerToken(null);
+    setSelectedCustomerId(null);
+    setSelectedSessionId(null);
+    setWorkerChatCustomerId(null);
+    setShiftModalOpen(false);
+    setAuthView('landing');
+  };
+
+  if (authView === 'worker-auth') {
+    return (
+      <WorkerAuthView
+        onBack={() => setAuthView('landing')}
+        onAuthenticated={(token) => {
+          setWorkerToken(token);
+          setAuthView('worker');
+        }}
       />
+    );
+  }
 
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 pt-5 pb-24">
-        {!stateLoaded ? (
-          <div className="py-16 flex flex-col items-center justify-center text-slate-500 gap-2">
-            <div className="w-7 h-7 rounded-full border-2 border-[#0D9488] border-t-transparent animate-spin" />
-            <span className="text-xs font-semibold">Loading shared pressing records...</span>
-          </div>
-        ) : selectedSession && sessionOwner ? (
-          <SessionDetailsView
-            customer={sessionOwner}
-            session={selectedSession}
-            onBackToCustomer={() => {
-              setSelectedCustomerId(sessionOwner.id);
-              setSelectedSessionId(null);
-            }}
-            onToggleStar={handleToggleStar}
-            onToggleStatus={handleToggleSessionStatus}
-            onUpdatePrice={handleUpdatePrice}
-            onUpdateNotes={handleUpdateNotes}
-            onAddPhotos={handleAddPhotos}
-            onDeletePhotos={handleDeletePhotos}
-            onSaveSortedPhotos={handleSaveSortedPhotos}
-            onDeleteSession={(sess) => setConfirmDeleteSession(sess)}
-          />
-        ) : selectedCustomer ? (
-          <CustomerDetailView
-            customer={selectedCustomer}
-            sessions={state.sessions}
-            onBack={() => setSelectedCustomerId(null)}
-            onEditCustomer={(cust) =>
-              setCustomerModal({ isOpen: true, mode: 'edit', target: cust })
-            }
-            onDeleteCustomer={(cust) => setConfirmDeleteCustomer(cust)}
-            onCreateSession={handleCreateSession}
-            onOpenSession={(sessionId) => setSelectedSessionId(sessionId)}
-            onToggleStar={handleToggleStar}
-            onDeleteSession={(sess) => setConfirmDeleteSession(sess)}
-          />
-        ) : activeTab === 'customers' ? (
-          <CustomersTab
-            customers={state.customers}
-            sessions={state.sessions}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            onOpenAddCustomer={() =>
-              setCustomerModal({ isOpen: true, mode: 'add', target: null })
-            }
-            onSelectCustomer={(id) => setSelectedCustomerId(id)}
-            onOpenChat={(cust) => setChatCustomer(cust)}
-          />
-        ) : activeTab === 'starred' ? (
-          <StarredTab
-            customers={state.customers}
-            sessions={state.sessions}
-            onUnstar={handleToggleStar}
-            onOpenSession={(customerId, sessionId) => {
-              setSelectedCustomerId(customerId);
-              setSelectedSessionId(sessionId);
-            }}
-          />
-        ) : activeTab === 'analytics' ? (
-          <AnalyticsTab
-            customers={state.customers}
-            sessions={state.sessions}
-            onSelectCustomer={(customerId) => {
-              setActiveTab('customers');
-              setSelectedCustomerId(customerId);
-              setSelectedSessionId(null);
-            }}
-          />
-        ) : (
-          <AiAnalysisTab
-            customers={state.customers}
-            sessions={state.sessions}
-            onOpenCustomer={(customerId) => {
-              setActiveTab('customers');
-              setSelectedCustomerId(customerId);
-              setSelectedSessionId(null);
-            }}
-          />
-        )}
-      </main>
-
-      <BottomNav
-        activeTab={activeTab}
-        starredCount={starredCount}
-        onSelectTab={handleSelectTab}
+  if (authView === 'customer-chat' && loggedInCustomer) {
+    return (
+      <CustomerChatView
+        customer={loggedInCustomer}
+        messages={state.chatMessages}
+        viewerRole="customer"
+        onBack={() => setAuthView('customer')}
+        onSendMessage={handleSendChatMessage}
       />
+    );
+  }
 
-      <CustomerFormModal
-        isOpen={customerModal.isOpen}
-        mode={customerModal.mode}
-        initialCustomer={customerModal.target}
-        onClose={() => setCustomerModal((prev) => ({ ...prev, isOpen: false }))}
-        onSubmit={handleSaveCustomer}
-      />
+  if (authView === 'customer' && loggedInCustomer) {
+    if (!stateLoaded) {
+      return (
+        <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center text-slate-500 gap-2">
+          <div className="w-7 h-7 rounded-full border-2 border-[#0D9488] border-t-transparent animate-spin" />
+          <span className="text-xs font-semibold">Loading your laundry sessions...</span>
+        </div>
+      );
+    }
 
-      <ConfirmModal
-        isOpen={Boolean(confirmDeleteCustomer)}
-        title="Delete Customer?"
-        description={
-          confirmDeleteCustomer
-            ? `This will permanently remove ${confirmDeleteCustomer.name} and all their laundry sessions.`
-            : ''
-        }
-        confirmLabel="Delete Customer"
-        onClose={() => setConfirmDeleteCustomer(null)}
-        onConfirm={handleDeleteCustomerConfirmed}
-      />
-
-      <ConfirmModal
-        isOpen={Boolean(confirmDeleteSession)}
-        title="Delete Session?"
-        description="This laundry session and its attached garment photos will be permanently deleted."
-        confirmLabel="Delete Session"
-        onClose={() => setConfirmDeleteSession(null)}
-        onConfirm={handleDeleteSessionConfirmed}
-      />
-
-      <ChatModal
-        customer={chatCustomer}
+    return (
+      <CustomerPortalView
+        customer={loggedInCustomer}
         sessions={state.sessions}
-        onClose={() => setChatCustomer(null)}
+        notifications={state.notifications}
+        onLogout={() => {
+          setLoggedInCustomerId(null);
+          setAuthView('landing');
+        }}
+        onOpenChat={() => setAuthView('customer-chat')}
+        onCreateSession={handleCustomerCreateSession}
+        onPokeSession={handleCustomerPokeSession}
+        onMarkNotificationsRead={handleMarkCustomerNotificationsRead}
+      />
+    );
+  }
+
+  if (authView === 'worker' && workerToken) {
+    if (workerChatCustomer) {
+      return (
+        <CustomerChatView
+          customer={workerChatCustomer}
+          messages={state.chatMessages}
+          viewerRole="worker"
+          onBack={() => setWorkerChatCustomerId(null)}
+          onSendMessage={handleSendChatMessage}
+        />
+      );
+    }
+
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
+        <PWAInstallBanner />
+        <TopHeader
+          role={state.role}
+          notifications={state.notifications}
+          onToggleRole={handleToggleRole}
+          onMarkAllRead={handleMarkAllRead}
+          onOpenNotification={handleOpenNotification}
+          onOpenShiftModal={() => setShiftModalOpen(true)}
+        />
+
+        <main className="flex-1 w-full max-w-5xl mx-auto px-4 pt-5 pb-24">
+          {!stateLoaded ? (
+            <div className="py-16 flex flex-col items-center justify-center text-slate-500 gap-2">
+              <div className="w-7 h-7 rounded-full border-2 border-[#0D9488] border-t-transparent animate-spin" />
+              <span className="text-xs font-semibold">Loading shared pressing records...</span>
+            </div>
+          ) : selectedSession && sessionOwner ? (
+            <SessionDetailsView
+              customer={sessionOwner}
+              session={selectedSession}
+              onBackToCustomer={() => {
+                setSelectedCustomerId(sessionOwner.id);
+                setSelectedSessionId(null);
+              }}
+              onToggleStar={handleToggleStar}
+              onToggleStatus={handleToggleSessionStatus}
+              onUpdatePrice={handleUpdatePrice}
+              onUpdateNotes={handleUpdateNotes}
+              onAddPhotos={handleAddPhotos}
+              onDeletePhotos={handleDeletePhotos}
+              onSaveSortedPhotos={handleSaveSortedPhotos}
+              onDeleteSession={(sess) => setConfirmDeleteSession(sess)}
+            />
+          ) : selectedCustomer ? (
+            <CustomerDetailView
+              customer={selectedCustomer}
+              sessions={state.sessions}
+              onBack={() => setSelectedCustomerId(null)}
+              onEditCustomer={(cust) =>
+                setCustomerModal({ isOpen: true, mode: 'edit', target: cust })
+              }
+              onDeleteCustomer={(cust) => setConfirmDeleteCustomer(cust)}
+              onCreateSession={handleCreateSession}
+              onOpenSession={(sessionId) => setSelectedSessionId(sessionId)}
+              onToggleStar={handleToggleStar}
+              onDeleteSession={(sess) => setConfirmDeleteSession(sess)}
+              onOpenInAppChat={(cust) => setWorkerChatCustomerId(cust.id)}
+            />
+          ) : activeTab === 'customers' ? (
+            <CustomersTab
+              customers={state.customers}
+              sessions={state.sessions}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              onOpenAddCustomer={() =>
+                setCustomerModal({ isOpen: true, mode: 'add', target: null })
+              }
+              onSelectCustomer={(id) => setSelectedCustomerId(id)}
+            />
+          ) : activeTab === 'starred' ? (
+            <StarredTab
+              customers={state.customers}
+              sessions={state.sessions}
+              onUnstar={handleToggleStar}
+              onOpenSession={(customerId, sessionId) => {
+                setSelectedCustomerId(customerId);
+                setSelectedSessionId(sessionId);
+              }}
+            />
+          ) : activeTab === 'analytics' ? (
+            <AnalyticsTab
+              customers={state.customers}
+              sessions={state.sessions}
+              onSelectCustomer={(customerId) => {
+                setActiveTab('customers');
+                setSelectedCustomerId(customerId);
+                setSelectedSessionId(null);
+              }}
+            />
+          ) : (
+            <AiAnalysisTab
+              customers={state.customers}
+              sessions={state.sessions}
+              onOpenCustomer={(customerId) => {
+                setActiveTab('customers');
+                setSelectedCustomerId(customerId);
+                setSelectedSessionId(null);
+              }}
+            />
+          )}
+        </main>
+
+        <BottomNav
+          activeTab={activeTab}
+          starredCount={starredCount}
+          onSelectTab={handleSelectTab}
+        />
+
+        <CustomerFormModal
+          isOpen={customerModal.isOpen}
+          mode={customerModal.mode}
+          initialCustomer={customerModal.target}
+          onClose={() => setCustomerModal((prev) => ({ ...prev, isOpen: false }))}
+          onSubmit={handleSaveCustomer}
+        />
+
+        <ConfirmModal
+          isOpen={Boolean(confirmDeleteCustomer)}
+          title="Delete Customer?"
+          description={
+            confirmDeleteCustomer
+              ? `This will permanently remove ${confirmDeleteCustomer.name} and all their laundry sessions.`
+              : ''
+          }
+          confirmLabel="Delete Customer"
+          onClose={() => setConfirmDeleteCustomer(null)}
+          onConfirm={handleDeleteCustomerConfirmed}
+        />
+
+        <ConfirmModal
+          isOpen={Boolean(confirmDeleteSession)}
+          title="Delete Session?"
+          description="This laundry session and its attached garment photos will be permanently deleted."
+          confirmLabel="Delete Session"
+          onClose={() => setConfirmDeleteSession(null)}
+          onConfirm={handleDeleteSessionConfirmed}
+        />
+
+        <ShiftModal
+          isOpen={shiftModalOpen}
+          role={state.role}
+          onClose={() => setShiftModalOpen(false)}
+          onSwitchRole={handleSetRole}
+          onResetDemo={handleResetDemo}
+          onLogout={handleWorkerLogout}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <LandingPage
+        onOpenCustomerLogin={() => setCustomerLoginOpen(true)}
+        onOpenWorkerAuth={() => setAuthView('worker-auth')}
       />
 
-      <ShiftModal
-        isOpen={shiftModalOpen}
-        role={state.role}
-        onClose={() => setShiftModalOpen(false)}
-        onSwitchRole={handleSetRole}
-        onResetDemo={handleResetDemo}
+      <CustomerLoginModal
+        isOpen={customerLoginOpen}
+        customers={state.customers}
+        onClose={() => setCustomerLoginOpen(false)}
+        onLoginSuccess={(customer) => {
+          setLoggedInCustomerId(customer.id);
+          setCustomerLoginOpen(false);
+          setAuthView('customer');
+        }}
+        onSwitchToSignUp={() => {
+          setCustomerLoginOpen(false);
+          setCustomerSignUpOpen(true);
+        }}
       />
-    </div>
+
+      <CustomerSignUpModal
+        isOpen={customerSignUpOpen}
+        customers={state.customers}
+        onClose={() => setCustomerSignUpOpen(false)}
+        onBackToLogin={() => {
+          setCustomerSignUpOpen(false);
+          setCustomerLoginOpen(true);
+        }}
+        onCreateAccount={handleCustomerCreateAccount}
+      />
+    </>
   );
 }

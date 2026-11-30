@@ -1,7 +1,12 @@
 import React from 'react';
 import { ArrowRight, MessageCircle, Plus, Search, Users, X } from 'lucide-react';
 import type { Customer, LaundrySession } from '../types/pressing';
-import { filterCustomers, formatFCFA, getCustomerActivitySummary } from '../utils/pressingLogic';
+import {
+  filterCustomers,
+  formatFCFA,
+  formatWhatsAppUrl,
+  getCustomerActivitySummary,
+} from '../utils/pressingLogic';
 
 interface CustomersTabProps {
   customers: Customer[];
@@ -10,7 +15,6 @@ interface CustomersTabProps {
   onSearchChange: (q: string) => void;
   onOpenAddCustomer: () => void;
   onSelectCustomer: (customerId: string) => void;
-  onOpenChat: (customer: Customer) => void;
 }
 
 export function CustomersTab({
@@ -20,7 +24,6 @@ export function CustomersTab({
   onSearchChange,
   onOpenAddCustomer,
   onSelectCustomer,
-  onOpenChat,
 }: CustomersTabProps) {
   const filtered = filterCustomers(customers, sessions, searchQuery);
 
@@ -146,15 +149,16 @@ export function CustomersTab({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onOpenChat(customer)}
+                    <a
+                      href={formatWhatsAppUrl(customer.phone)}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       aria-label={`Chat with ${customer.name}`}
                       className="min-h-[36px] inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap"
                     >
                       <MessageCircle className="w-3.5 h-3.5" />
                       <span>Chat</span>
-                    </button>
+                    </a>
                     <button
                       type="button"
                       onClick={() => onSelectCustomer(customer.id)}

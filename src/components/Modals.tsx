@@ -224,23 +224,7 @@ export function ChatModal({ customer, sessions, onClose }: ChatModalProps) {
 
   useEffect(() => {
     if (!customer) return;
-    const custSessions = sessions
-      .filter((s) => s.customerId === customer.id)
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    const openCount = custSessions.filter((s) => s.status === 'open').length;
-    const latest = custSessions[0];
-
-    if (openCount > 0 && latest) {
-      setMessage(
-        `Hello ${customer.name}, your laundry batch at Judmi Pressing (${formatShortDate(latest.createdAt)}, ${formatFCFA(latest.price)}) is being processed. We will notify you as soon as it is ready for pickup!`
-      );
-    } else if (latest) {
-      setMessage(
-        `Hello ${customer.name}, your clothes at Judmi Pressing (${formatShortDate(latest.createdAt)}, ${formatFCFA(latest.price)}) are cleanly pressed and ready for pickup.`
-      );
-    } else {
-      setMessage(`Hello ${customer.name}, thank you for choosing Judmi Pressing!`);
-    }
+    setMessage('');
     setCopied(false);
     setSentNotice(false);
   }, [customer, sessions]);
@@ -248,9 +232,14 @@ export function ChatModal({ customer, sessions, onClose }: ChatModalProps) {
   if (!customer) return null;
 
   const cleanPhone = customer.phone.replace(/[^\d]/g, '');
-  const waPhone = cleanPhone.startsWith('237') ? cleanPhone : `237${cleanPhone}`;
-  const whatsappUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(message)}`;
-  const smsUrl = `sms:${cleanPhone}?body=${encodeURIComponent(message)}`;
+  const waPhone =
+    cleanPhone.length === 9 && (cleanPhone.startsWith('6') || cleanPhone.startsWith('2'))
+      ? `237${cleanPhone}`
+      : cleanPhone;
+  const whatsappUrl = `https://wa.me/${waPhone}`;
+  const smsUrl = message.trim()
+    ? `sms:${cleanPhone}?body=${encodeURIComponent(message)}`
+    : `sms:${cleanPhone}`;
 
   const handleCopy = async () => {
     try {
@@ -1162,6 +1151,7 @@ interface ShiftModalProps {
   onClose: () => void;
   onSwitchRole: (role: UserRole) => void;
   onResetDemo: () => void;
+  onLogout: () => void;
 }
 
 export function ShiftModal({
@@ -1170,6 +1160,7 @@ export function ShiftModal({
   onClose,
   onSwitchRole,
   onResetDemo,
+  onLogout,
 }: ShiftModalProps) {
   if (!isOpen) return null;
 
@@ -1226,6 +1217,17 @@ export function ShiftModal({
             className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
           >
             Reset Sample Data
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onLogout();
+            }}
+            className="w-full min-h-[44px] rounded-xl border border-rose-200 bg-[#FFF1F2] px-4 py-2.5 text-sm font-semibold text-[#E11D48] hover:bg-rose-100/70 transition-colors"
+          >
+            Log Out
           </button>
 
           <button
