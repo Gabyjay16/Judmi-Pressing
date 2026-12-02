@@ -46,6 +46,7 @@ interface AppStatePayload {
 
 const SESSION_COOKIE = 'judmi_session';
 const SESSION_SECONDS = 12 * 60 * 60;
+const WORKER_SESSION_SECONDS = 400 * 24 * 60 * 60;
 const WORKER_PASSWORD_ITERATIONS = 100_000;
 const WORKER_PASSWORD_MIN_LENGTH = 8;
 const WORKER_PASSWORD_MAX_LENGTH = 128;
@@ -104,7 +105,10 @@ async function createSessionToken(
   password: string,
   claims: { phone?: string; role?: 'Worker' } = {}
 ): Promise<string> {
-  const payload = toBase64Url(encoder.encode(JSON.stringify({ ...claims, exp: Date.now() + SESSION_SECONDS * 1000 })));
+  const session = claims.role === 'Worker'
+    ? claims
+    : { ...claims, exp: Date.now() + SESSION_SECONDS * 1000 };
+  const payload = toBase64Url(encoder.encode(JSON.stringify(session)));
   const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(password), encoder.encode(payload)));
   return `${payload}.${toBase64Url(signature)}`;
 }
@@ -122,7 +126,7 @@ function cookieValue(request: Request, name: string): string | null {
 async function readSessionClaims(
   request: Request,
   password: string
-): Promise<{ exp: number; phone?: string; role?: 'Worker' } | null> {
+): Promise<{ exp?: number; phone?: string; role?: 'Worker' } | null> {
   const token = cookieValue(request, SESSION_COOKIE);
   if (!token) return null;
   const [payload, signature, extra] = token.split('.');
@@ -136,7 +140,8 @@ async function readSessionClaims(
     const valid = await crypto.subtle.verify('HMAC', await signingKey(password), signatureBuffer, encoder.encode(payload));
     if (!valid) return null;
     const session = JSON.parse(new TextDecoder().decode(payloadBytes)) as { exp?: number; phone?: string; role?: 'Worker' };
-    if (typeof session.exp !== 'number' || session.exp <= Date.now()) return null;
+    const isPersistentWorkerSession = session.role === 'Worker' && session.exp === undefined;
+    if (!isPersistentWorkerSession && (typeof session.exp !== 'number' || session.exp <= Date.now())) return null;
     return { exp: session.exp, phone: session.phone, role: session.role };
   } catch {
     return null;
@@ -352,7 +357,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
     const token = await createSessionToken(env.APP_PASSWORD, { phone, role: 'Worker' });
     return json({ ok: true, authenticated: true, worker: { phone, role: 'Worker' } }, 200, {
-      'Set-Cookie': sessionCookie(token, SESSION_SECONDS),
+      'Set-Cookie': sessionCookie(token, WORKER_SESSION_SECONDS),
     });
   }
 
@@ -380,7 +385,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
     const token = await createSessionToken(env.APP_PASSWORD, { phone: worker.phone, role: 'Worker' });
     return json({ ok: true, authenticated: true, worker: { phone: worker.phone, role: 'Worker' } }, 200, {
-      'Set-Cookie': sessionCookie(token, SESSION_SECONDS),
+      'Set-Cookie': sessionCookie(token, WORKER_SESSION_SECONDS),
     });
   }
 
@@ -388,7 +393,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     if (!env.APP_PASSWORD || env.APP_PASSWORD.length < 16) return json({ authenticated: false }, 503);
     const session = await readSessionClaims(request, env.APP_PASSWORD);
     if (session?.role !== 'Worker' || !session.phone) return json({ authenticated: false }, 401);
-    return json({ authenticated: true, worker: { phone: session.phone, role: session.role } });
+    const token = await createSessionToken(env.APP_PASSWORD, { phone: session.phone, role: 'Worker' });
+    return json({ authenticated: true, worker: { phone: session.phone, role: session.role } }, 200, {
+      'Set-Cookie': sessionCookie(token, WORKER_SESSION_SECONDS),
+    });
   }
 
   if (!env.APP_PASSWORD || env.APP_PASSWORD.length < 16) {

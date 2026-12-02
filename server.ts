@@ -18,7 +18,31 @@ const DATA_DIR = path.resolve(__dirname, 'data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const WORKERS_FILE = path.join(DATA_DIR, 'workers.json');
-const AUTH_TOKEN_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex');
+const AUTH_SECRET_FILE = path.join(DATA_DIR, 'auth-secret');
+function loadOrCreateAuthTokenSecret(): string {
+  if (process.env.AUTH_SECRET) return process.env.AUTH_SECRET;
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  try {
+    const storedSecret = fs.readFileSync(AUTH_SECRET_FILE, 'utf8').trim();
+    if (storedSecret.length >= 64) return storedSecret;
+    throw new Error('The local authentication secret file is invalid.');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+
+  const generatedSecret = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(AUTH_SECRET_FILE, generatedSecret, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    return generatedSecret;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    const storedSecret = fs.readFileSync(AUTH_SECRET_FILE, 'utf8').trim();
+    if (storedSecret.length < 64) throw new Error('The local authentication secret file is invalid.');
+    return storedSecret;
+  }
+}
+const AUTH_TOKEN_SECRET = loadOrCreateAuthTokenSecret();
+const WORKER_SESSION_SECONDS = 400 * 24 * 60 * 60;
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
@@ -136,13 +160,12 @@ function verifyPassword(password: string, salt: string, storedHash: string): boo
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
-function createWorkerToken(worker: WorkerCredentialRecord): string {
+function createWorkerToken(worker: Pick<WorkerCredentialRecord, 'id' | 'phone' | 'role'>): string {
   const payload = Buffer.from(
     JSON.stringify({
       sub: worker.id,
       phone: worker.phone,
       role: worker.role,
-      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
     }),
     'utf8'
   ).toString('base64url');
@@ -155,7 +178,7 @@ function createWorkerToken(worker: WorkerCredentialRecord): string {
 
 function verifyWorkerToken(
   token: string
-): { sub: string; phone: string; role: 'Worker' | 'Admin'; exp: number } | null {
+): { sub: string; phone: string; role: 'Worker' | 'Admin'; exp?: number } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -173,9 +196,9 @@ function verifyWorkerToken(
       sub: string;
       phone: string;
       role: 'Worker' | 'Admin';
-      exp: number;
+      exp?: number;
     };
-    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
+    if (!parsed || (parsed.exp !== undefined && (typeof parsed.exp !== 'number' || parsed.exp < Date.now()))) {
       return null;
     }
     return parsed;
@@ -193,7 +216,7 @@ function readCookie(header: string | undefined, name: string): string | null {
   return null;
 }
 
-function workerSessionCookie(token: string, maxAgeSeconds = 7 * 24 * 60 * 60): string {
+function workerSessionCookie(token: string, maxAgeSeconds = WORKER_SESSION_SECONDS): string {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   return `judmi_session=${token}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; SameSite=Lax${secure}`;
 }
@@ -284,6 +307,11 @@ app.get('/api/auth/worker/verify', (req, res) => {
     res.status(401).json({ authenticated: false });
     return;
   }
+  res.setHeader('Set-Cookie', workerSessionCookie(createWorkerToken({
+    id: payload.sub,
+    phone: payload.phone,
+    role: payload.role,
+  })));
   res.json({
     authenticated: true,
     worker: { id: payload.sub, phone: payload.phone, role: payload.role },

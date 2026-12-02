@@ -39,6 +39,21 @@ import {
 
 type AuthView = 'landing' | 'worker-auth' | 'worker' | 'customer' | 'customer-chat';
 
+type NavigationSnapshot = {
+  authView: AuthView;
+  activeTab: TabId;
+  selectedCustomerId: string | null;
+  selectedSessionId: string | null;
+  workerChatCustomerId: string | null;
+  loggedInCustomerId: string | null;
+};
+
+type AppHistoryEntry = {
+  judmiPressing: true;
+  index: number;
+  navigation: NavigationSnapshot;
+};
+
 export default function App() {
   const [state, setState] = useState<AppState>(() => getSeedAppState());
   const [stateLoaded, setStateLoaded] = useState(false);
@@ -47,8 +62,11 @@ export default function App() {
   const inFlightSavesRef = useRef(0);
 
   const [authView, setAuthView] = useState<AuthView>('landing');
+  const [navigationReady, setNavigationReady] = useState(false);
   const [workerToken, setWorkerToken] = useState<string | null>(null);
   const [loggedInCustomerId, setLoggedInCustomerId] = useState<string | null>(null);
+  const loggedInCustomerIdRef = useRef<string | null>(null);
+  loggedInCustomerIdRef.current = loggedInCustomerId;
   const [customerLoginOpen, setCustomerLoginOpen] = useState(false);
   const [customerSignUpOpen, setCustomerSignUpOpen] = useState(false);
 
@@ -71,6 +89,27 @@ export default function App() {
   const pendingSaveTimerRef = useRef<number | null>(null);
   const latestStateRef = useRef<AppState>(state);
   latestStateRef.current = state;
+  const navigation: NavigationSnapshot = {
+    authView,
+    activeTab,
+    selectedCustomerId,
+    selectedSessionId,
+    workerChatCustomerId,
+    loggedInCustomerId,
+  };
+  const navigationKey = JSON.stringify(navigation);
+  const historyInitializedRef = useRef(false);
+  const historyIndexRef = useRef(0);
+  const lastNavigationKeyRef = useRef('');
+  const resetHistoryRef = useRef(false);
+
+  const goBack = (fallback: () => void) => {
+    if (historyInitializedRef.current && historyIndexRef.current > 0) {
+      window.history.back();
+      return;
+    }
+    fallback();
+  };
 
   useEffect(() => {
     let active = true;
@@ -82,10 +121,89 @@ export default function App() {
           setAuthView('worker');
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setNavigationReady(true);
+      });
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    if (!navigationReady) return;
+    if (!historyInitializedRef.current) {
+      const initialEntry: AppHistoryEntry = { judmiPressing: true, index: 0, navigation };
+      window.history.replaceState(initialEntry, '', window.location.href);
+      historyIndexRef.current = 0;
+      historyInitializedRef.current = true;
+      lastNavigationKeyRef.current = navigationKey;
+      return;
+    }
+    if (navigationKey === lastNavigationKeyRef.current) return;
+
+    if (resetHistoryRef.current) {
+      resetHistoryRef.current = false;
+      historyIndexRef.current = 0;
+      window.history.replaceState(
+        { judmiPressing: true, index: 0, navigation } satisfies AppHistoryEntry,
+        '',
+        window.location.href
+      );
+    } else {
+      const index = historyIndexRef.current + 1;
+      historyIndexRef.current = index;
+      window.history.pushState(
+        { judmiPressing: true, index, navigation } satisfies AppHistoryEntry,
+        '',
+        window.location.href
+      );
+    }
+    lastNavigationKeyRef.current = navigationKey;
+  }, [navigationReady, navigationKey]);
+
+  useEffect(() => {
+    const restoreNavigation = (event: PopStateEvent) => {
+      const entry = event.state as AppHistoryEntry | null;
+      if (
+        !entry ||
+        entry.judmiPressing !== true ||
+        !Number.isInteger(entry.index) ||
+        !entry.navigation
+      ) return;
+      let restoredNavigation = entry.navigation;
+      if (
+        (restoredNavigation.authView === 'customer' || restoredNavigation.authView === 'customer-chat') &&
+        !loggedInCustomerIdRef.current
+      ) {
+        restoredNavigation = {
+          ...restoredNavigation,
+          authView: 'landing',
+          loggedInCustomerId: null,
+          selectedCustomerId: null,
+          selectedSessionId: null,
+          workerChatCustomerId: null,
+        };
+        historyIndexRef.current = 0;
+        window.history.replaceState(
+          { judmiPressing: true, index: 0, navigation: restoredNavigation } satisfies AppHistoryEntry,
+          '',
+          window.location.href
+        );
+      } else {
+        historyIndexRef.current = entry.index;
+      }
+      lastNavigationKeyRef.current = JSON.stringify(restoredNavigation);
+      setAuthView(restoredNavigation.authView);
+      setActiveTab(restoredNavigation.activeTab);
+      setSelectedCustomerId(restoredNavigation.selectedCustomerId);
+      setSelectedSessionId(restoredNavigation.selectedSessionId);
+      setWorkerChatCustomerId(restoredNavigation.workerChatCustomerId);
+      setLoggedInCustomerId(restoredNavigation.loggedInCustomerId);
+    };
+
+    window.addEventListener('popstate', restoreNavigation);
+    return () => window.removeEventListener('popstate', restoreNavigation);
   }, []);
 
   useEffect(() => {
@@ -333,6 +451,7 @@ export default function App() {
         ...prev.notifications,
       ],
     }));
+    loggedInCustomerIdRef.current = newCustomer.id;
     setLoggedInCustomerId(newCustomer.id);
     setCustomerSignUpOpen(false);
     setAuthView('customer');
@@ -609,15 +728,24 @@ export default function App() {
     setSelectedSessionId(null);
     setWorkerChatCustomerId(null);
     setShiftModalOpen(false);
+    resetHistoryRef.current = true;
+    setAuthView('landing');
+  };
+
+  const handleCustomerLogout = () => {
+    loggedInCustomerIdRef.current = null;
+    setLoggedInCustomerId(null);
+    resetHistoryRef.current = true;
     setAuthView('landing');
   };
 
   if (authView === 'worker-auth') {
     return (
       <WorkerAuthView
-        onBack={() => setAuthView('landing')}
+        onBack={() => goBack(() => setAuthView('landing'))}
         onAuthenticated={(token) => {
           setWorkerToken(token);
+          resetHistoryRef.current = true;
           setAuthView('worker');
         }}
       />
@@ -630,7 +758,7 @@ export default function App() {
         customer={loggedInCustomer}
         messages={state.chatMessages}
         viewerRole="customer"
-        onBack={() => setAuthView('customer')}
+        onBack={() => goBack(() => setAuthView('customer'))}
         onSendMessage={handleSendChatMessage}
       />
     );
@@ -651,10 +779,7 @@ export default function App() {
         customer={loggedInCustomer}
         sessions={state.sessions}
         notifications={state.notifications}
-        onLogout={() => {
-          setLoggedInCustomerId(null);
-          setAuthView('landing');
-        }}
+        onLogout={handleCustomerLogout}
         onOpenChat={() => setAuthView('customer-chat')}
         onCreateSession={handleCustomerCreateSession}
         onPokeSession={handleCustomerPokeSession}
@@ -670,7 +795,7 @@ export default function App() {
           customer={workerChatCustomer}
           messages={state.chatMessages}
           viewerRole="worker"
-          onBack={() => setWorkerChatCustomerId(null)}
+          onBack={() => goBack(() => setWorkerChatCustomerId(null))}
           onSendMessage={handleSendChatMessage}
         />
       );
@@ -699,8 +824,10 @@ export default function App() {
               customer={sessionOwner}
               session={selectedSession}
               onBackToCustomer={() => {
-                setSelectedCustomerId(sessionOwner.id);
-                setSelectedSessionId(null);
+                goBack(() => {
+                  setSelectedCustomerId(sessionOwner.id);
+                  setSelectedSessionId(null);
+                });
               }}
               onToggleStar={handleToggleStar}
               onToggleStatus={handleToggleSessionStatus}
@@ -715,7 +842,7 @@ export default function App() {
             <CustomerDetailView
               customer={selectedCustomer}
               sessions={state.sessions}
-              onBack={() => setSelectedCustomerId(null)}
+              onBack={() => goBack(() => setSelectedCustomerId(null))}
               onEditCustomer={(cust) =>
                 setCustomerModal({ isOpen: true, mode: 'edit', target: cust })
               }
@@ -830,6 +957,7 @@ export default function App() {
         customers={state.customers}
         onClose={() => setCustomerLoginOpen(false)}
         onLoginSuccess={(customer) => {
+          loggedInCustomerIdRef.current = customer.id;
           setLoggedInCustomerId(customer.id);
           setCustomerLoginOpen(false);
           setAuthView('customer');
